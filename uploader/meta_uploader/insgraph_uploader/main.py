@@ -199,22 +199,23 @@ class InstagramUploader:
         try:
             await expect(navigation_popups).to_have_count(4)
             await navigation_popups.nth(1).click()
+            dialog = page.get_by_role('dialog')
+            await expect(dialog).to_have_count(1)
+            file_input = dialog.locator(INSTAGRAM_MEDIA_INPUT)
+            await expect(file_input).to_have_count(1)
+            paths = [self.video_file] if self.video_file else self.image_files
+            await file_input.set_input_files([str(p.resolve()) for p in paths])
+            if self.video_file:
+                # 实际 Reels 介绍使用 reels_nux_icon；动作区“了解更多”位于 span 中，
+                # 确认按钮直接位于 div 中，按局部父子关系区分，不依赖语言与样式散列。
+                reels_intro = page.get_by_role('dialog').filter(
+                    has=page.locator('img[src^="/images/instagram/clips/reels_nux_icon.png"]'))
+                await _dismiss_optional_prompt(reels_intro, reels_intro.locator('._a9-z div > button'))
+            # 裁剪标题栏主动作实际出现，才可推进；上传失败或未知弹窗阻断会保留现场并报错。
+            await expect(dialog.locator(INSTAGRAM_PRIMARY_ACTION)).to_have_count(1, timeout=60_000)
         finally:
+            # 通知可能在导航点击之后才渲染；整个素材上传阶段都保留处理，避免迟到弹窗残留。
             await page.remove_locator_handler(notifications)
-        dialog = page.get_by_role('dialog')
-        await expect(dialog).to_have_count(1)
-        file_input = dialog.locator(INSTAGRAM_MEDIA_INPUT)
-        await expect(file_input).to_have_count(1)
-        paths = [self.video_file] if self.video_file else self.image_files
-        await file_input.set_input_files([str(p.resolve()) for p in paths])
-        if self.video_file:
-            # 实际 Reels 介绍使用 reels_nux_icon；动作区“了解更多”位于 span 中，
-            # 确认按钮直接位于 div 中，按局部父子关系区分，不依赖语言与样式散列。
-            reels_intro = page.get_by_role('dialog').filter(
-                has=page.locator('img[src^="/images/instagram/clips/reels_nux_icon.png"]'))
-            await _dismiss_optional_prompt(reels_intro, reels_intro.locator('._a9-z div > button'))
-        # 裁剪标题栏主动作实际出现，才可推进；上传失败或未知弹窗阻断会保留现场并报错。
-        await expect(dialog.locator(INSTAGRAM_PRIMARY_ACTION)).to_have_count(1, timeout=60_000)
 
     async def _advance_media_editor(self, page: Page) -> None:
         """裁剪、编辑两步各等待标题改变，最终以 Lexical 配文输入框确认。"""
