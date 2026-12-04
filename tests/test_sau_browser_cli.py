@@ -202,6 +202,29 @@ class BrowserCliParserTests(unittest.TestCase):
 
         self.assertFalse(args.headless)
 
+    def test_xiaohongshu_upload_video_accepts_repost_source(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            video_path = Path(tmp_dir) / "demo.mp4"
+            video_path.write_bytes(b"video")
+
+            parser = sau_cli.build_parser()
+            args = parser.parse_args(
+                [
+                    "xiaohongshu",
+                    "upload-video",
+                    "--account",
+                    "creator",
+                    "--file",
+                    str(video_path),
+                    "--title",
+                    "视频标题",
+                    "--repost-source",
+                    "示例媒体",
+                ]
+            )
+
+        self.assertEqual(args.repost_source, "示例媒体")
+
 
 class BrowserCliDispatchTests(unittest.TestCase):
     def test_upload_tencent_video_forwards_collection_name_to_uploader(self):
@@ -228,6 +251,27 @@ class BrowserCliDispatchTests(unittest.TestCase):
         with patch("sau_commands.xiaohongshu.check_xiaohongshu_account", new=AsyncMock(return_value=True)):
             code = asyncio.run(sau_cli.dispatch(args))
         self.assertEqual(code, 0)
+
+    def test_dispatch_xiaohongshu_upload_video_forwards_repost_source(self):
+        args = Namespace(
+            platform="xiaohongshu",
+            action="upload-video",
+            account="creator",
+            file=Path("demo.mp4"),
+            title="视频标题",
+            desc="",
+            tags="",
+            schedule=0,
+            thumbnail=None,
+            repost_source="示例媒体",
+            debug=False,
+            headless=True,
+        )
+        with patch("sau_commands.xiaohongshu.upload_xiaohongshu_video", new=AsyncMock()) as mock_upload:
+            asyncio.run(sau_cli.dispatch(args))
+
+        request = mock_upload.await_args.args[0]
+        self.assertEqual(request.repost_source, "示例媒体")
 
     def test_dispatch_douyin_upload_note_uses_new_request_fields(self):
         args = Namespace(
@@ -317,6 +361,7 @@ class BrowserCliDispatchTests(unittest.TestCase):
             tags="测试,视频",
             schedule=0,
             thumbnail=None,
+            repost_source=None,
             debug=False,
             headless=False,
         )
@@ -338,6 +383,7 @@ class BrowserCliDispatchTests(unittest.TestCase):
             note="图文正文",
             tags="测试,图文",
             schedule=0,
+            repost_source=None,
             debug=False,
             headless=True,
         )

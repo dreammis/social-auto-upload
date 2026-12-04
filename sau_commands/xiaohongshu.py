@@ -43,6 +43,10 @@ def register(platform_parsers):
     xiaohongshu_upload_video_parser.add_argument("--tags", default="", help="Comma-separated tags, such as tag1,tag2")
     xiaohongshu_upload_video_parser.add_argument("--schedule", type=schedule_value, help=f"Schedule time in {schedule_help}")
     xiaohongshu_upload_video_parser.add_argument("--thumbnail", type=existing_file_path, help="Optional thumbnail path")
+    xiaohongshu_upload_video_parser.add_argument(
+        "--repost-source",
+        help="Source media name for reposted content; omit to keep the video original without a declaration",
+    )
     add_runtime_flags(xiaohongshu_upload_video_parser)
 
     xiaohongshu_upload_note_parser = xiaohongshu_actions.add_parser("upload-note", help="Upload one note to Xiaohongshu")
@@ -52,6 +56,10 @@ def register(platform_parsers):
     xiaohongshu_upload_note_parser.add_argument("--note", default="", help="Optional note content")
     xiaohongshu_upload_note_parser.add_argument("--tags", default="", help="Comma-separated tags, such as tag1,tag2")
     xiaohongshu_upload_note_parser.add_argument("--schedule", type=schedule_value, help=f"Schedule time in {schedule_help}")
+    xiaohongshu_upload_note_parser.add_argument(
+        "--repost-source",
+        help="Source media name for reposted content; omit to keep the note original without a declaration",
+    )
     add_runtime_flags(xiaohongshu_upload_note_parser)
 
 
@@ -67,6 +75,7 @@ class XiaohongshuVideoUploadRequest:
     publish_strategy: str = XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE
     debug: bool = True
     headless: bool = True
+    repost_source: str | None = None
 
 
 @dataclass(slots=True)
@@ -80,6 +89,7 @@ class XiaohongshuNoteUploadRequest:
     publish_strategy: str = XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE
     debug: bool = True
     headless: bool = True
+    repost_source: str | None = None
 
 
 async def login_xiaohongshu_account(account_name: str, headless: bool = True) -> dict:
@@ -113,6 +123,7 @@ async def upload_xiaohongshu_video(request: XiaohongshuVideoUploadRequest) -> Pa
         publish_strategy=request.publish_strategy,
         debug=request.debug,
         headless=request.headless,
+        repost_source=request.repost_source,
     )
     await app.main()
     return account_file
@@ -137,6 +148,7 @@ async def upload_xiaohongshu_note(request: XiaohongshuNoteUploadRequest) -> Path
         publish_strategy=request.publish_strategy,
         debug=request.debug,
         headless=request.headless,
+        repost_source=request.repost_source,
     )
     await app.main()
     return account_file
@@ -176,6 +188,7 @@ async def run(args):
             publish_strategy=publish_strategy,
             debug=args.debug,
             headless=args.headless,
+            repost_source=args.repost_source,
         )
         await upload_xiaohongshu_video(request)
         print(f"Xiaohongshu video upload submitted: {request.video_file}")
@@ -196,6 +209,7 @@ async def run(args):
             publish_strategy=publish_strategy,
             debug=args.debug,
             headless=args.headless,
+            repost_source=args.repost_source,
         )
         await upload_xiaohongshu_note(request)
         print(f"Xiaohongshu note upload submitted: {len(request.image_files)} images")
