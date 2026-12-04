@@ -314,6 +314,7 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
         publish_strategy: str = XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE,
         debug: bool = DEBUG_MODE,
         headless: bool = LOCAL_CHROME_HEADLESS,
+        repost_source: str | None = None,
     ):
         self.publish_date = publish_date
         self.account_file = str(account_file)
@@ -322,6 +323,7 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
         self.date_format = "%Y年%m月%d日 %H:%M"
         self.local_executable_path = LOCAL_CHROME_PATH
         self.headless = headless
+        self.repost_source = (repost_source or "").strip()
 
     async def validate_base_args(self):
         if not os.path.exists(self.account_file):
@@ -466,15 +468,21 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
         await self.fill_desc(page)
         await self.fill_tags(page)
 
-    async def check_original_declaration(self, page: Page) -> None:
-        """设置「来源转载」声明，填写转载来源。
+    async def set_repost_declaration(self, page: Page) -> None:
+        """按需设置「来源转载」声明并填写转载来源。
+
+        只有调用方显式提供 repost_source 时才声明转载；未提供时保持平台默认的
+        原创状态，避免把原创内容错误标记为转载（来源还会是空串）。
 
         流程（对应 codegen 录制）：
           点「添加内容类型声明」→ 点包含「来源转载」的 div
           → 填 placeholder「请输入媒体名称」→ 点 button「确认」。
         容错：任一步失败记 warning 跳过、继续发布，不中断。
         """
-        source = getattr(self, "repost_source", "") or ""
+        source = self.repost_source
+        if not source:
+            xiaohongshu_logger.info(_msg("🧾", "未指定转载来源，保持原创，跳过内容类型声明"))
+            return
         try:
             # 1. 点「添加内容类型声明」
             trigger = page.get_by_text("添加内容类型声明", exact=False).first
@@ -534,6 +542,7 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         publish_strategy: str = XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE,
         debug: bool = DEBUG_MODE,
         headless: bool = LOCAL_CHROME_HEADLESS,
+        repost_source: str | None = None,
     ):
         super().__init__(
             publish_date=publish_date,
@@ -541,6 +550,7 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
             publish_strategy=publish_strategy,
             debug=debug,
             headless=headless,
+            repost_source=repost_source,
         )
         self.title = title
         self.file_path = file_path
@@ -675,7 +685,7 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
 
         # await self.set_location(page, "青岛市")
 
-        await self.check_original_declaration(page)
+        await self.set_repost_declaration(page)
 
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)
@@ -739,6 +749,7 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         publish_strategy: str = XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE,
         debug: bool = DEBUG_MODE,
         headless: bool = LOCAL_CHROME_HEADLESS,
+        repost_source: str | None = None,
     ):
         super().__init__(
             publish_date=publish_date,
@@ -746,6 +757,7 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
             publish_strategy=publish_strategy,
             debug=debug,
             headless=headless,
+            repost_source=repost_source,
         )
         self.image_paths = image_paths
         self.note = note or ""
@@ -798,7 +810,7 @@ class XiaoHongShuNote(XiaoHongShuBaseUploader):
         xiaohongshu_logger.info(_msg("✍️", "小人开始填标题、描述和话题"))
         await self.fill_meta(page)
 
-        await self.check_original_declaration(page)
+        await self.set_repost_declaration(page)
 
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)

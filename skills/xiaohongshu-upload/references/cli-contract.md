@@ -42,6 +42,7 @@ sau xiaohongshu upload-video \
   [--tags tag1,tag2] \
   [--schedule "YYYY-MM-DD HH:MM"] \
   [--thumbnail <image-path>] \
+  [--repost-source "<media-name>"] \
   [--debug] \
   [--headless | --headed]
 ```
@@ -55,6 +56,7 @@ sau xiaohongshu upload-video \
   - `--tags`
   - `--schedule`
   - `--thumbnail`
+  - `--repost-source`：转载内容的来源媒体名称；不传时保持原创，不添加内容类型声明
   - `--debug`
   - `--headless`
   - `--headed`
@@ -69,6 +71,7 @@ sau xiaohongshu upload-note \
   [--note "<content>"] \
   [--tags tag1,tag2] \
   [--schedule "YYYY-MM-DD HH:MM"] \
+  [--repost-source "<media-name>"] \
   [--debug] \
   [--headless | --headed]
 ```
@@ -81,6 +84,7 @@ sau xiaohongshu upload-note \
   - `--note`
   - `--tags`
   - `--schedule`
+  - `--repost-source`：转载内容的来源媒体名称；不传时保持原创，不添加内容类型声明
   - `--debug`
   - `--headless`
   - `--headed`

@@ -19,6 +19,10 @@ class FakeLocator:
     def first(self):
         return self
 
+    @property
+    def last(self):
+        return self
+
     def locator(self, selector):
         return self._children.get(selector, FakeLocator(selector))
 
@@ -48,6 +52,9 @@ class FakeLocator:
     async def click(self):
         return None
 
+    async def scroll_into_view_if_needed(self, **kwargs):
+        return None
+
 
 class RecordingKeyboard:
     def __init__(self):
@@ -68,7 +75,7 @@ class RecordingLocator(FakeLocator):
     async def fill(self, value):
         self.actions.append(("fill", value))
 
-    async def click(self):
+    async def click(self, **kwargs):
         self.actions.append(("click",))
 
     async def wait_for(self, **kwargs):
@@ -87,6 +94,32 @@ class RecordingPage:
 
     def locator(self, selector):
         return self.locators[selector]
+
+
+class RepostDeclarationPage:
+    """记录「来源转载」声明流程访问到的定位器和输入值。"""
+
+    def __init__(self):
+        self.locators = {}
+        self.waits = []
+
+    def _locator(self, name):
+        return self.locators.setdefault(name, RecordingLocator(name))
+
+    def get_by_text(self, text, exact=False):
+        return self._locator(f"text:{text}")
+
+    def locator(self, selector):
+        return self._locator(selector)
+
+    def get_by_placeholder(self, text):
+        return self._locator(f"placeholder:{text}")
+
+    def get_by_role(self, role, name=None):
+        return self._locator(f"role:{role}:{name}")
+
+    async def wait_for_timeout(self, milliseconds):
+        self.waits.append(milliseconds)
 
 
 class XiaohongshuUploaderTests(unittest.TestCase):
@@ -243,7 +276,7 @@ class XiaohongshuUploaderTests(unittest.TestCase):
         self.assertIn(("type", "#话题1", 30), page.keyboard.actions)
         self.assertEqual(
             page.locators['#creator-editor-topic-container .item'].actions,
-            [("wait_for", {"state": "visible", "timeout": 2000}), ("click",)],
+            [("wait_for", {"state": "visible", "timeout": 4000}), ("click",)],
         )
 
     def test_video_fill_meta_can_fill_first_tag_without_desc(self):
@@ -278,6 +311,63 @@ class XiaohongshuUploaderTests(unittest.TestCase):
 
         self.assertEqual(app.title, "显式标题")
         self.assertEqual(app.desc, "图文正文")
+
+    def test_video_skips_repost_declaration_without_source(self):
+        """未指定转载来源时必须保持原创，不能打开「来源转载」声明弹窗。"""
+        for repost_source in (None, "", "   "):
+            with self.subTest(repost_source=repost_source):
+                app = xhs_main.XiaoHongShuVideo(
+                    title="标题内容",
+                    file_path="demo.mp4",
+                    tags=[],
+                    publish_date=0,
+                    account_file="account.json",
+                    repost_source=repost_source,
+                )
+                page = RepostDeclarationPage()
+
+                asyncio.run(app.set_repost_declaration(page))
+
+                self.assertEqual(page.locators, {})
+                self.assertEqual(page.waits, [])
+
+    def test_repost_declaration_fills_explicit_source(self):
+        app = xhs_main.XiaoHongShuVideo(
+            title="标题内容",
+            file_path="demo.mp4",
+            tags=[],
+            publish_date=0,
+            account_file="account.json",
+            repost_source="  示例媒体  ",
+        )
+        self.assertEqual(app.repost_source, "示例媒体")
+        page = RepostDeclarationPage()
+
+        asyncio.run(app.set_repost_declaration(page))
+
+        self.assertEqual(
+            page.locators["text:添加内容类型声明"].actions,
+            [("click",)],
+        )
+        self.assertEqual(
+            page.locators["placeholder:请输入媒体名称"].actions,
+            [
+                ("wait_for", {"state": "visible", "timeout": 8000}),
+                ("click",),
+                ("fill", "示例媒体"),
+            ],
+        )
+
+    def test_note_forwards_repost_source(self):
+        app = xhs_main.XiaoHongShuNote(
+            image_paths=["a.png"],
+            note="正文",
+            tags=[],
+            publish_date=0,
+            account_file="account.json",
+            repost_source="示例媒体",
+        )
+        self.assertEqual(app.repost_source, "示例媒体")
 
 
 if __name__ == "__main__":

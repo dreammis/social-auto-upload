@@ -29,6 +29,7 @@ summary: 使用 sau 登录小红书并发布视频或图文。
 
 - 视频使用 `title + desc + tags`
 - 图文使用 `title + note + tags`
+- 默认保持原创、不添加内容类型声明；只有发布转载内容且用户明确给出来源时，才传 `--repost-source "<media-name>"`
 
 ## 默认工作流
 
