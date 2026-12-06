@@ -13,6 +13,7 @@ import asyncio
 import inspect
 import json as _json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -331,12 +332,53 @@ class BaiJiaHaoVideo(BaseVideoUploader):
         if len(title) <= 8:
             title += " 你不知道的"
         title = title[: self.max_title_length]
-        # 清空原有内容（可能自动填了文件名），再输入标题
-        await title_field.click()
+        # 关闭可能遮挡标题框的引导气泡（cheetah-popover-inner），并强制聚焦清空后填写
+        await page.keyboard.press("Escape")
+        await title_field.focus()
+        await page.keyboard.press("Meta+a")
         await page.keyboard.press("Control+a")
         await page.keyboard.press("Backspace")
         await title_field.fill(title)
         baijiahao_logger.info(_msg("🏷️", f"标题已填写: {title}"))
+
+        # 写完标题后在作品描述框内追加 #话题（该框总上限 50 字）
+        if self.tags:
+            added_tags: list[str] = []
+            max_total_chars = 50
+            for raw_tag in self.tags:
+                tag = str(raw_tag).lstrip("#").strip()
+                if not tag:
+                    continue
+                # 读取当前右下角 X/50 计数，避免超限截断
+                used_chars = len(title)
+                try:
+                    container_text = await title_field.locator("xpath=../../..").inner_text()
+                    m = re.search(r"(\d+)\s*/\s*50", container_text)
+                    if m:
+                        used_chars = int(m.group(1))
+                except Exception:
+                    pass
+                # 每个话题至少预留 len(tag) + 2（空格与#号）
+                if used_chars + len(tag) + 2 > max_total_chars:
+                    baijiahao_logger.info(_msg("ℹ️", f"作品描述接近 50 字上限（当前 {used_chars}/50），停止追加后续话题"))
+                    break
+
+                await title_field.focus()
+                await page.keyboard.press("End")
+                await page.keyboard.type(f" #{tag}")
+                await page.wait_for_timeout(1200)
+                topic_item = page.locator('div[class*="topicItem"]').first
+                if await topic_item.count() and await topic_item.is_visible():
+                    await topic_item.click(force=True)
+                    await page.wait_for_timeout(800)
+                else:
+                    await page.keyboard.press("Space")
+                    await page.wait_for_timeout(300)
+                added_tags.append(tag)
+
+            await page.keyboard.press("Escape")
+            if added_tags:
+                baijiahao_logger.info(_msg("🏷️", f"已添加话题（<=50字）: {', '.join(added_tags)}"))
 
     async def _wait_upload_complete(self, page: Page, timeout: int = 600) -> None:
         """等待视频真正上传完成。
@@ -365,7 +407,8 @@ class BaiJiaHaoVideo(BaseVideoUploader):
             if "上传失败" in body:
                 raise RuntimeError("视频上传失败")
 
-            m = _re.search(r'(\d{1,3})\s*%', body)
+            progress_text = body.replace(self.title, "") if getattr(self, "title", None) else body
+            m = _re.search(r'(\d{1,3})\s*%', progress_text)
             pct = int(m.group(1)) if m else None
 
             if pct is not None and pct < 100:

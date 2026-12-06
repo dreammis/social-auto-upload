@@ -1,13 +1,19 @@
 """youtube 的命令参数与执行逻辑。"""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from uploader.youtube_uploader.main import YouTubeVideo, cookie_auth as youtube_cookie_auth, youtube_setup
+from uploader.youtube_uploader.main import (
+    YouTubePost,
+    YouTubeVideo,
+    cookie_auth as youtube_cookie_auth,
+    youtube_setup,
+)
 from sau_commands.arguments import (
     SCHEDULE_FORMAT,
     add_runtime_flags,
     existing_file_path,
+    parse_image_files,
     parse_tags,
     resolve_account_file,
     schedule_value,
@@ -39,6 +45,13 @@ def register(platform_parsers):
     youtube_upload_video_parser.add_argument("--schedule", type=schedule_value, help=f"Schedule time in {schedule_help}")
     add_runtime_flags(youtube_upload_video_parser)
 
+    youtube_upload_post_parser = youtube_actions.add_parser("upload-post", help="Publish a Community Post (text + images) to YouTube")
+    youtube_upload_post_parser.add_argument("--account", required=True, help="YouTube user-defined account_name")
+    youtube_upload_post_parser.add_argument("--text", required=True, help="Community post text content")
+    youtube_upload_post_parser.add_argument("--images", nargs="*", default=[], type=existing_file_path, help="Optional image file paths (up to 5)")
+    youtube_upload_post_parser.add_argument("--channel-url", default=None, help="Optional YouTube channel /posts URL")
+    add_runtime_flags(youtube_upload_post_parser)
+
 
 @dataclass(slots=True)
 class YouTubeVideoUploadRequest:
@@ -53,6 +66,16 @@ class YouTubeVideoUploadRequest:
     schedule: datetime | int = 0
     debug: bool = True
     headless: bool = False
+
+
+@dataclass(slots=True)
+class YouTubePostUploadRequest:
+    account_name: str
+    text: str
+    image_files: list[Path] = field(default_factory=list)
+    channel_url: str | None = None
+    debug: bool = True
+    headless: bool = True
 
 
 async def login_youtube_account(account_name: str, headless: bool = False) -> dict:
@@ -92,6 +115,26 @@ async def upload_youtube_video(request: YouTubeVideoUploadRequest) -> Path:
     return account_file
 
 
+async def upload_youtube_post(request: YouTubePostUploadRequest) -> Path:
+    account_file = resolve_account_file("youtube", request.account_name)
+    is_ready = await youtube_setup(str(account_file), handle=False)
+    if not is_ready:
+        raise RuntimeError(
+            f"YouTube cookie is missing or expired: {account_file}. Run `sau youtube login --account {request.account_name}` first."
+        )
+
+    app = YouTubePost(
+        request.text,
+        str(account_file),
+        image_paths=[str(p) for p in request.image_files],
+        channel_url=request.channel_url,
+        debug=request.debug,
+        headless=request.headless,
+    )
+    await app.main()
+    return account_file
+
+
 async def run(args):
     """执行本平台命令；发布结果由平台实现核验。"""
     if args.action == "login":
@@ -122,6 +165,19 @@ async def run(args):
         )
         await upload_youtube_video(request)
         print(f"YouTube video upload submitted: {request.video_file}")
+        return 0
+
+    if args.action == "upload-post":
+        request = YouTubePostUploadRequest(
+            account_name=args.account,
+            text=args.text,
+            image_files=parse_image_files(args.images),
+            channel_url=args.channel_url,
+            debug=args.debug,
+            headless=args.headless,
+        )
+        await upload_youtube_post(request)
+        print(f"YouTube community post submitted ({len(request.image_files)} images)")
         return 0
 
     raise RuntimeError(f"Unsupported YouTube action: {args.action}")
