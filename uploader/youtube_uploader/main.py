@@ -12,6 +12,8 @@ Login is interactive (Google account, no QR code): the browser opens, the user s
 the storage_state is saved. Reuse it afterwards for fully unattended uploads.
 """
 import asyncio
+import re
+import sys
 from pathlib import Path
 
 from patchright.async_api import Page, Playwright, async_playwright
@@ -331,3 +333,191 @@ class YouTubeVideo(BaseVideoUploader):
     async def main(self):
         async with async_playwright() as playwright:
             await self.upload(playwright)
+
+
+class YouTubePost(BaseVideoUploader):
+    """Publish a YouTube Community Post (text + optional images) via browser automation."""
+
+    def __init__(
+        self,
+        text: str,
+        account_file,
+        *,
+        image_paths=None,
+        channel_url: str | None = None,
+        debug: bool = DEBUG_MODE,
+        headless: bool = False,
+    ):
+        self.text = (text or "").strip()
+        self.account_file = str(account_file)
+        self.image_paths = [str(Path(p).expanduser().resolve()) for p in (image_paths or [])]
+        self.channel_url = channel_url
+        self.debug = debug
+        self.headless = headless
+
+    async def _resolve_posts_url(self, page: Page) -> str:
+        if self.channel_url:
+            return self.channel_url
+        await page.goto(STUDIO_URL, wait_until="domcontentloaded")
+        await page.wait_for_timeout(3000)
+        if "accounts.google.com" in page.url or "signin" in page.url.lower():
+            raise RuntimeError("YouTube 登录态失效，请重新执行 login")
+        m = re.search(r"/channel/(UC[A-Za-z0-9_-]+)", page.url)
+        if not m:
+            raise RuntimeError(f"无法从 Studio URL 解析频道 ID: {page.url}")
+        return f"https://www.youtube.com/channel/{m.group(1)}/posts"
+
+    async def _attach_images(self, page: Page, dialog) -> None:
+        if not self.image_paths:
+            return
+        img_btn = dialog.locator(
+            "#image-button button, #image-button, "
+            "ytd-button-renderer:has(yt-icon[icon='image']), "
+            "button[aria-label*='图片'], button[aria-label*='Image'], button[aria-label*='画像'], "
+            "yt-button-shape button:has-text('图片'), yt-button-shape button:has-text('Image'), yt-button-shape button:has-text('画像')"
+        ).first
+        try:
+            await img_btn.wait_for(state="visible", timeout=6000)
+            await img_btn.click()
+            await page.wait_for_timeout(1200)
+        except Exception:
+            pass
+
+        file_input = dialog.locator("input[type='file']").first
+        uploaded_via_batch = False
+        if await file_input.count() > 0:
+            is_multiple = False
+            try:
+                is_multiple = bool(await file_input.evaluate("el => !!el.multiple"))
+            except Exception:
+                pass
+            if is_multiple or len(self.image_paths) == 1:
+                await file_input.set_input_files(self.image_paths)
+                uploaded_via_batch = True
+            else:
+                await file_input.set_input_files(self.image_paths[0])
+        else:
+            select_btn = dialog.locator(
+                "#select-button button, #select-button, "
+                "ytd-backstage-image-upload-renderer button, "
+                "ytd-backstage-multi-image-upload-renderer button"
+            ).first
+            async with page.expect_file_chooser(timeout=8000) as fc_info:
+                await select_btn.click()
+            fc = await fc_info.value
+            await fc.set_files(self.image_paths)
+            uploaded_via_batch = True
+
+        preview_sel = (
+            "ytd-backstage-image-preview-renderer, "
+            "ytd-backstage-image-editor-renderer, "
+            "ytd-backstage-image-upload-renderer img[src]:not([src='']), "
+            "ytd-backstage-multi-image-upload-renderer img[src]:not([src=''])"
+        )
+        current_count = 0
+        for _ in range(10):
+            current_count = await dialog.locator(preview_sel).count()
+            if current_count >= len(self.image_paths):
+                break
+            await page.wait_for_timeout(1000)
+        if len(self.image_paths) > 1 and (not uploaded_via_batch or current_count <= 1):
+            start_idx = max(1, current_count) if current_count > 0 else 1
+            for next_path in self.image_paths[start_idx:]:
+                add_input = dialog.locator("input[type='file']").last
+                added = False
+                add_btn = dialog.locator(
+                    "button[aria-label*='添加'], button[aria-label*='Add'], "
+                    "button:has-text('添加图片'), button:has-text('Add image'), button:has-text('画像を追加')"
+                ).last
+                try:
+                    if await add_btn.is_visible(timeout=2000):
+                        async with page.expect_file_chooser(timeout=4000) as fc_info:
+                            await add_btn.click()
+                        fc = await fc_info.value
+                        await fc.set_files(next_path)
+                        added = True
+                except Exception:
+                    pass
+                if not added and await add_input.count() > 0:
+                    await add_input.set_input_files(next_path)
+                    added = True
+                if added:
+                    await page.wait_for_timeout(1500)
+
+        for _ in range(45):
+            if await dialog.locator("tp-yt-paper-spinner[active], tp-yt-paper-spinner-lite[active], [uploading]").count() == 0:
+                break
+            await page.wait_for_timeout(1000)
+        await page.wait_for_timeout(1000)
+
+    async def publish(self, playwright: Playwright) -> None:
+        browser = await playwright.chromium.launch(
+            headless=self.headless,
+            channel="chrome",
+            proxy={"server": YT_PROXY} if YT_PROXY else None,
+        )
+        context = await browser.new_context(storage_state=self.account_file)
+        context = await set_init_script(context)
+        page = await context.new_page()
+        page.set_default_timeout(45000)
+
+        try:
+            posts_url = await self._resolve_posts_url(page)
+            youtube_logger.info(_msg("📝", f"打开 YouTube 社区发帖页: {posts_url}"))
+            await page.goto(posts_url, wait_until="domcontentloaded")
+            await page.wait_for_timeout(3500)
+            if "accounts.google.com" in page.url or "signin" in page.url.lower():
+                raise RuntimeError("YouTube 登录态失效，请重新执行 login")
+
+            dialog = page.locator("ytd-backstage-post-dialog-renderer").first
+            await dialog.wait_for(state="visible", timeout=20000)
+
+            if self.image_paths:
+                youtube_logger.info(_msg("🖼️", f"上传 {len(self.image_paths)} 张社区配图"))
+                await self._attach_images(page, dialog)
+
+            box = dialog.locator("#contenteditable-root[contenteditable='true'], div[contenteditable='true']").first
+            await box.wait_for(state="visible", timeout=15000)
+            await box.click()
+            await page.keyboard.press("Meta+A" if sys.platform == "darwin" else "Control+A")
+            await page.keyboard.press("Backspace")
+            try:
+                await box.fill(self.text)
+            except Exception:
+                await page.keyboard.insert_text(self.text)
+            try:
+                await box.evaluate(
+                    "el => { el.dispatchEvent(new Event('input', { bubbles: true })); "
+                    "el.dispatchEvent(new Event('change', { bubbles: true })); }"
+                )
+            except Exception:
+                pass
+            await page.wait_for_timeout(500)
+            await _dismiss_autocomplete(page)
+
+            submit_btn = dialog.locator(
+                "#submit-button button, ytd-button-renderer#submit-button button, #submit-button"
+            ).first
+            await submit_btn.wait_for(state="visible", timeout=15000)
+            for _ in range(20):
+                disabled_attr = await submit_btn.get_attribute("disabled")
+                aria_disabled = await submit_btn.get_attribute("aria-disabled")
+                if disabled_attr is None and aria_disabled != "true":
+                    break
+                await page.wait_for_timeout(500)
+
+            await submit_btn.click()
+            await page.wait_for_timeout(5000)
+            youtube_logger.success(_msg("🥳", "YouTube 社区图文帖子已发布"))
+
+            try:
+                await context.storage_state(path=self.account_file)
+            except Exception:
+                pass
+            await page.wait_for_timeout(1500)
+        finally:
+            await browser.close()
+
+    async def main(self):
+        async with async_playwright() as playwright:
+            await self.publish(playwright)
