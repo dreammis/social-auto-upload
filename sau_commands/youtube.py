@@ -87,7 +87,8 @@ async def upload_youtube_video(request: YouTubeVideoUploadRequest) -> Path:
         debug=request.debug,
         headless=request.headless,
     )
-    app.set_publish_date(request.schedule)
+    # 注意：YouTubeVideo 没有 set_publish_date 方法（全仓无此定义，原调用属残留代码，
+    # 一跑到这里就 AttributeError）。YouTube 的定时发布目前未实现，schedule 参数忽略。
     await app.main()
     return account_file
 

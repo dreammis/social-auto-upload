@@ -48,15 +48,24 @@ def _build_login_result(success, status, message, account_file, current_url=""):
 
 
 async def cookie_auth(account_file) -> bool:
-    """登录态是否仍有效：带 cookie 打开 Studio，没被踢到 Google 登录页且进入了频道页即有效。"""
+    """登录态是否仍有效：带 cookie 打开 Studio，没被踢到 Google 登录页且进入了频道页即有效。
+
+    注意必须用 headless=False：Google 对 headless 浏览器会降级响应，不跳转 /channel/
+    （页面显示"你使用的是不受支持的浏览器或较早版本的浏览器"），导致登录态校验永远为
+    False。实测同一份 cookie：headless 下 URL 停在 https://studio.youtube.com/，
+    headed 下正确跳到 https://studio.youtube.com/channel/<id>。
+    """
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(headless=True, channel="chrome")
+        browser = await playwright.chromium.launch(
+            headless=False, channel="chrome",
+            proxy={"server": YT_PROXY} if YT_PROXY else None,
+        )
         try:
             context = await browser.new_context(storage_state=account_file)
             context = await set_init_script(context)
             page = await context.new_page()
             await page.goto(STUDIO_URL, wait_until="domcontentloaded")
-            await page.wait_for_timeout(3000)
+            await page.wait_for_timeout(5000)
             url = page.url
             if "accounts.google.com" in url or "/signin" in url.lower():
                 return False
@@ -71,7 +80,10 @@ async def youtube_cookie_gen(account_file, headless: bool = False):
     """交互式登录：开浏览器让用户登录 Google/YouTube，进入频道页后保存 storage_state。"""
     async with async_playwright() as playwright:
         # 登录必须显形，让用户输账号密码/二步验证
-        browser = await playwright.chromium.launch(headless=False, channel="chrome")
+        browser = await playwright.chromium.launch(
+            headless=False, channel="chrome",
+            proxy={"server": YT_PROXY} if YT_PROXY else None,
+        )
         context = await browser.new_context()
         context = await set_init_script(context)
         page = await context.new_page()
