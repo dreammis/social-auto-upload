@@ -978,6 +978,9 @@ class DouYinVideo(DouYinBaseUploader):
             storage_state=f"{self.account_file}",
             permissions=["geolocation"],
         )
+        # stealth 注入由 set_init_script 内部按需控制：默认关闭（stealth.min.js 会让
+        # 发布页 long-card 永不渲染、上传卡死并无限重传），需要时 SAU_FORCE_STEALTH=1。
+        # 详见 utils/base_social_media.py 的注释。
         context = await set_init_script(context)
 
         page = await context.new_page()
