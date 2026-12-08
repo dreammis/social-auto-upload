@@ -456,6 +456,10 @@ class App:
         # ---------------- 左侧：发布区域（平台 + 时间）
         sbox = ttk.LabelFrame(left, text=" 发布 ")
 
+        self.sched = ttk.Frame(sbox)
+        self._build_calendar(self.sched)
+        self._build_slots(self.sched)
+
         prow = ttk.Frame(sbox)
         prow.pack(fill="x", padx=10, pady=(8, 2))
         ttk.Label(prow, text="平台", font=FONT).pack(side="left", padx=(0, 6))
@@ -466,18 +470,9 @@ class App:
 
         trow = ttk.Frame(sbox)
         trow.pack(fill="x", padx=10, pady=(2, 2))
-        ttk.Radiobutton(trow, text="立即发布", value="now", variable=self.var_mode,
-                        command=self._refresh_preview).pack(side="left")
-        ttk.Radiobutton(trow, text="定时发布", value="schedule", variable=self.var_mode,
-                        command=self._refresh_preview).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
-        ttk.Label(trow, text="日历点日期 → 右侧勾时段；灰色 = 已发/已过", font=FONT,
+        ttk.Label(trow, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=FONT,
                   foreground=COLOR_GRAY).pack(side="left", padx=(12, 0))
-
-        # 日历 + 时段面板：只在“定时发布”时显示，把空间让给视频列表
-        self.sched = ttk.Frame(sbox)
-        self._build_calendar(self.sched)
-        self._build_slots(self.sched)
 
         self.lbl_preview = ttk.Label(sbox, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
@@ -832,8 +827,8 @@ class App:
         return out
 
     # ------------------------------------------------------------ 日历 / 时段
-    CELL_W = 34
-    CELL_H = 26
+    CELL_W = 40
+    CELL_H = 30
 
     def _build_calendar(self, parent):
         box = ttk.LabelFrame(parent, text=" 日期 ")
@@ -901,14 +896,14 @@ class App:
 
         num = tk.Label(cell, text=str(d.day), bg=bg, fg=fg,
                        font=("Microsoft YaHei UI", 9, "bold" if (is_selected or d == today) else "normal"))
-        num.place(relx=0.5, rely=0.46, anchor="center")
+        num.place(relx=0.5, rely=0.42, anchor="center")
 
         badge_n = planned or published
         if badge_n:
             badge = tk.Label(cell, text=str(badge_n), fg="#ffffff",
                              bg="#1a6fb5" if planned else "#1e8e3e",
                              font=("Microsoft YaHei UI", 7, "bold"), padx=2)
-            badge.place(relx=1.0, rely=0.0, anchor="ne")
+            badge.place(relx=1.0, rely=1.0, anchor="se", x=-2, y=-2)
             badge.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
 
         if not is_past:
