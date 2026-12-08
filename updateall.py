@@ -70,7 +70,7 @@ DEFAULT_TAGS = [
 
 FONT = ("Microsoft YaHei UI", 9)
 FONT_T = ("Microsoft YaHei UI", 13, "bold")
-FONT_LOG = ("Microsoft YaHei UI", 9)
+FONT_LOG = ("Microsoft YaHei UI", 10)
 
 COLOR_GRAY = "#888888"
 COLOR_BLUE = "#1a6fb5"
@@ -430,13 +430,17 @@ class App:
         ttk.Entry(tbox, textvariable=self.var_title).grid(row=0, column=1, sticky="ew", pady=1, padx=(0, 10))
         ttk.Label(tbox, text="简介").grid(row=1, column=0, sticky="w", padx=10, pady=1)
         ttk.Entry(tbox, textvariable=self.var_desc).grid(row=1, column=1, sticky="ew", pady=1, padx=(0, 10))
-        ttk.Label(tbox, text="标签").grid(row=2, column=0, sticky="w", padx=10, pady=1)
-        ttk.Entry(tbox, textvariable=self.var_tags, state="readonly").grid(row=2, column=1, sticky="ew", pady=1, padx=(0, 10))
-        # 标签勾选区（_rebuild_tag_checks）即直接编辑口，此处不再保留“选择”按钮
+        tbox.rowconfigure(2, minsize=4)
+        self._update_tbox_title()
 
-        # 勾选区：放在“标签”下面，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
-        tag_checks = ttk.Frame(tbox)
-        tag_checks.grid(row=2, column=2, columnspan=3, sticky="w", padx=10, pady=(0, 2))
+        # ---------------- 左侧：标签选择（独立区域：勾选区 + 编辑；与文案同高矮、左右分布）
+        self.tlab = tlab = ttk.LabelFrame(left, text=" 标签选择 ")
+        tlab.columnconfigure(1, weight=1)
+        ttk.Label(tlab, text="标签").grid(row=0, column=0, sticky="w", padx=10, pady=1)
+        ttk.Entry(tlab, textvariable=self.var_tags, state="readonly").grid(row=0, column=1, sticky="ew", pady=1, padx=(0, 10))
+        # 勾选区（_rebuild_tag_checks）即直接编辑口，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
+        tag_checks = ttk.Frame(tlab)
+        tag_checks.grid(row=0, column=2, columnspan=3, sticky="w", padx=10, pady=(0, 2))
         for c in range(6):
             tag_checks.columnconfigure(c, weight=1)
         self.tag_checks_frame = tag_checks
@@ -444,14 +448,13 @@ class App:
         self._rebuild_tag_checks(4)
         self.tag_checks_frame.bind("<Configure>", self._on_tag_checks_configure)
         self.root.bind("<Configure>", self._on_tag_checks_configure)
-
         # 编辑按钮：放到勾选区域最下面，靠右
-        tag_actions = ttk.Frame(tbox)
-        tag_actions.grid(row=4, column=0, columnspan=3, sticky="e", padx=10, pady=(0, 0))
+        tag_actions = ttk.Frame(tlab)
+        tag_actions.grid(row=1, column=0, columnspan=3, sticky="e", padx=10, pady=(0, 0))
         self.btn_edit_tags = ttk.Button(tag_actions, text="编辑", command=self.edit_tags, width=5)
         self.btn_edit_tags.grid(row=0, column=0, sticky="e")
-        tbox.rowconfigure(5, minsize=4)
-        self._update_tbox_title()
+        tlab.rowconfigure(2, minsize=4)
+        self._update_tlab_title()
 
         # ---------------- 左侧：发布区域（日历 + 时段 | 发布控制）
         sbox = ttk.LabelFrame(left, text=" 发布 ")
@@ -480,8 +483,6 @@ class App:
         trow.pack(fill="x", padx=10, pady=(2, 2))
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
         ttk.Button(trow, text="检查登录", command=lambda: self._run_login_check(), width=6).pack(side="left", padx=(8, 0))
-        ttk.Label(trow, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=FONT,
-                  foreground=COLOR_GRAY).pack(side="left", padx=(12, 0))
 
         self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
@@ -503,6 +504,7 @@ class App:
         # 先占住底部固定区域，剩下的空间全部给视频列表，避免小屏幕时按钮被挤出窗口
         abox.pack(side="bottom", fill="x", pady=(6, 6))
         sbox.pack(side="bottom", fill="x", pady=(0, 6))
+        tlab.pack(side="bottom", fill="both", expand=False, pady=(0, 0))
         tbox.pack(side="bottom", fill="both", expand=False, pady=(0, 0))
         vbox.pack(fill="both", expand=True, pady=(8, 8))
         stbox.pack(fill="x")
@@ -534,7 +536,7 @@ class App:
     def _bind_autosave(self):
         for v in self.var_platform.values():
             v.trace_add("write", lambda *a: self._save_config())
-        self.var_tags.trace_add("write", lambda *a: (self._sync_tag_checks(), self._update_tbox_title()))
+        self.var_tags.trace_add("write", lambda *a: (self._sync_tag_checks(), self._update_tbox_title(), self._update_tlab_title()))
 
     # ------------------------------------------------------------ 标签（tags.ini）
     def _selected_tags(self):
@@ -589,9 +591,14 @@ class App:
     def _update_tbox_title(self):
         if not getattr(self, "tbox", None):
             return
+        self.tbox.config(text=" 文案 ")
+
+    def _update_tlab_title(self):
+        if not getattr(self, "tlab", None):
+            return
         chosen = len(self._selected_tags())
-        self.tbox.config(
-            text=" 文案（标题必填；已选标签 %d 个，来自 tags.ini；话题写简介里，如 #投资） " % chosen
+        self.tlab.config(
+            text=" 标签选择（已选标签 %d 个，来自 tags.ini；点「编辑」维护 tags.ini） " % chosen
         )
 
     def _refresh_tag_checks(self):
@@ -962,6 +969,8 @@ class App:
         self.slot_frame.pack(fill="both", expand=True, padx=8, pady=(3, 0))
         ttk.Label(box, text="灰色 = 该时段已发布/已排，不能再选", font=("Microsoft YaHei UI", 8),
                   foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(2, 6))
+        ttk.Label(box, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=("Microsoft YaHei UI", 9),
+                  foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(0, 6))
         self._render_slots()
 
     def _render_slots(self):
