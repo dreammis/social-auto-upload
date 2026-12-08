@@ -484,24 +484,26 @@ class App:
 
         self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
+        ttk.Button(self.ctrl_wrap, text="拉大", command=self._enlarge_publish, width=6).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ---------------- 左侧：操作
         abox = ttk.Frame(left)
         self.btn_run = ttk.Button(abox, text="开始发布", command=self.start, width=12)
-        self.btn_run.pack(side="left")
         self.btn_stop = ttk.Button(abox, text="停止", command=self.stop, width=7, state="disabled")
-        self.btn_stop.pack(side="left", padx=8)
         self.prog = ttk.Progressbar(abox, mode="determinate", maximum=100)
         self.prog.pack(side="left", fill="x", expand=True, padx=8)
         self.lbl_prog = ttk.Label(abox, text="就绪", width=12)
         self.lbl_prog.pack(side="left")
+        self.btn_run.pack(side="right")
+        self.btn_stop.pack(side="right", padx=8)
+        abox.pack(side="bottom", fill="x", pady=(6, 6))
 
         # ---------------- 右侧：平台状态
         stbox = ttk.LabelFrame(right, text=" 发布情况 ")
         # 先占住底部固定区域，剩下的空间全部给视频列表，避免小屏幕时按钮被挤出窗口
         abox.pack(side="bottom", fill="x", pady=(6, 6))
         sbox.pack(side="bottom", fill="x", pady=(0, 6))
-        tbox.pack(side="bottom", fill="x", pady=(0, 0))
+        tbox.pack(side="bottom", fill="both", expand=False, pady=(0, 0))
         vbox.pack(fill="both", expand=True, pady=(8, 8))
         stbox.pack(fill="x")
         stbox.columnconfigure(1, weight=1)
@@ -1071,6 +1073,16 @@ class App:
             names = dict(PLATFORMS)
             parts.append("平台 " + "/".join(names[p] for p in plats))
         self.lbl_preview.config(text="    |    ".join(parts))
+
+    def _enlarge_publish(self):
+        """把发布区域高度拉大到跟文案区域同一高度。"""
+        try:
+            need = int(self.tbox.winfo_reqheight()) + 20
+            self.ctrl_wrap.config(height=need)
+            self.sched.config(height=need)
+            self.log_line("发布区域已拉大至 %.0f" % need, "dim")
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 日志/状态
     def log_line(self, text, tag=None):
