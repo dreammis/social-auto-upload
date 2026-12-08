@@ -453,14 +453,22 @@ class App:
         tbox.rowconfigure(5, minsize=4)
         self._update_tbox_title()
 
-        # ---------------- 左侧：发布区域（平台 + 时间）
+        # ---------------- 左侧：发布区域（日历 + 时段 | 发布控制）
         sbox = ttk.LabelFrame(left, text=" 发布 ")
 
+        # 行：日历（放左）+ 时段（中） | 发布控制（右：平台/账号/显示浏览器/预览）
         self.sched = ttk.Frame(sbox)
-        self._build_calendar(self.sched)
-        self._build_slots(self.sched)
+        self.sched.pack(fill="x", pady=(8, 2))
+        self.cal_wrap = ttk.Frame(self.sched)
+        self.cal_wrap.pack(side="left")
+        self._build_calendar(self.cal_wrap)
+        self.slot_wrap = ttk.Frame(self.sched)
+        self.slot_wrap.pack(side="left", fill="both", expand=True, padx=(10, 0))
+        self._build_slots(self.slot_wrap)
+        self.ctrl_wrap = ttk.Frame(self.sched)
+        self.ctrl_wrap.pack(side="left", fill="y", padx=(14, 0))
 
-        prow = ttk.Frame(sbox)
+        prow = ttk.Frame(self.ctrl_wrap)
         prow.pack(fill="x", padx=10, pady=(8, 2))
         ttk.Label(prow, text="平台", font=FONT).pack(side="left", padx=(0, 6))
         for key, label in PLATFORMS:
@@ -468,13 +476,13 @@ class App:
         ttk.Label(prow, text="账号").pack(side="left", padx=(16, 4))
         ttk.Entry(prow, textvariable=self.var_account, width=10).pack(side="left")
 
-        trow = ttk.Frame(sbox)
+        trow = ttk.Frame(self.ctrl_wrap)
         trow.pack(fill="x", padx=10, pady=(2, 2))
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
         ttk.Label(trow, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=FONT,
                   foreground=COLOR_GRAY).pack(side="left", padx=(12, 0))
 
-        self.lbl_preview = ttk.Label(sbox, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
+        self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
 
         # ---------------- 左侧：操作
@@ -1035,7 +1043,7 @@ class App:
         sched = getattr(self, "sched", None)
         if sched is not None:
             if sched_on and not self._sched_visible:
-                sched.pack(fill="x", padx=10, pady=(2, 2), before=self.lbl_preview)
+                sched.pack(fill="x", padx=10, pady=(2, 2))
                 self._sched_visible = True
             elif not sched_on and self._sched_visible:
                 sched.pack_forget()
