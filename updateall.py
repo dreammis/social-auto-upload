@@ -36,7 +36,7 @@ PLATFORMS = [
     ("tencent", "视频号"),
 ]
 
-# 时段 -> 整点（24 小时制）
+# 时段 -> 具体时间（HH:MM；24:00 表示该日次日 00:00）
 SLOTS = [
     ("起床", "06:00"),
     ("早晨", "08:00"),
@@ -47,7 +47,7 @@ SLOTS = [
     ("傍晚", "18:00"),
     ("晚上", "20:00"),
     ("睡前", "22:00"),
-    ("凌晨", "00:00"),
+    ("凌晨", "24:00"),
 ]
 
 TAGS_INI = os.path.join(ROOT, "tags.ini")
@@ -227,6 +227,15 @@ def assign_times(videos, times):
         t = times[i % n] + timedelta(days=i // n)
         jobs.append((v, t))
     return jobs
+
+
+def slot_dt(day, hhmm):
+    """把「时段 HH:MM」换算成具体时间点；24:00 表示该日次日 00:00。"""
+    h, m = [int(x) for x in str(hhmm).split(":")]
+    dt = datetime.combine(day, time(min(h, 23), m))
+    if h >= 24:
+        dt = dt + timedelta(days=1)
+    return dt
 
 
 # ================================================================ 发布历史
@@ -423,7 +432,7 @@ class App:
         ttk.Entry(tbox, textvariable=self.var_desc).grid(row=1, column=1, sticky="ew", pady=3, padx=(0, 10))
         ttk.Label(tbox, text="标签").grid(row=2, column=0, sticky="w", padx=10, pady=3)
         ttk.Entry(tbox, textvariable=self.var_tags, state="readonly").grid(row=2, column=1, sticky="ew", pady=3, padx=(0, 10))
-        ttk.Button(tbox, text="选择", width=5, command=self.pick_tags).grid(row=2, column=2, sticky="e", padx=(0, 10), pady=3)
+        # 标签勾选区（_rebuild_tag_checks）即直接编辑口，此处不再保留“选择”按钮
 
         # 勾选区：放在“标签”下面，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
         tag_checks = ttk.Frame(tbox)
@@ -503,8 +512,8 @@ class App:
         # ---------------- 右侧：日志
         lbox = ttk.LabelFrame(right, text=" 运行日志 ")
         lbox.pack(fill="both", expand=True, pady=(8, 0))
-        self.log = tk.Text(lbox, height=20, font=FONT_LOG, bg="#141414", fg="#d0d0d0",
-                           insertbackground="#d0d0d0", borderwidth=0, wrap="word")
+        self.log = tk.Text(lbox, height=20, font=FONT_LOG, bg="#141414", fg="#ffffff",
+                           insertbackground="#ffffff", borderwidth=0, wrap="word")
         self.log.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
         lsb = ttk.Scrollbar(lbox, orient="vertical", command=self.log.yview)
         lsb.pack(side="left", fill="y", padx=(0, 8), pady=8)
@@ -968,9 +977,9 @@ class App:
             text="%02d-%02d%s 可勾选时段" % (d.month, d.day, "（今天）" if d == date.today() else ""))
 
         for i, (name, hhmm) in enumerate(SLOTS):
-            h, m = [int(x) for x in hhmm.split(":")]
+            when = slot_dt(d, hhmm)
             used = hhmm in busy
-            passed = datetime.combine(d, time(h, m)) <= now
+            passed = when <= now
             if used:
                 text, state, enabled = "%s %s（已发）" % (name, hhmm), "disabled", False
             elif passed:
@@ -1017,8 +1026,7 @@ class App:
                 hhmm = table.get(name)
                 if not hhmm:
                     continue
-                h, m = [int(x) for x in hhmm.split(":")]
-                out.append(datetime.combine(d, time(h, m)))
+                out.append(slot_dt(d, hhmm))
         return sorted(out)
 
     # ------------------------------------------------------------ 预览
@@ -1136,20 +1144,32 @@ class App:
 
         if self.var_mode.get() == "schedule":
             now = datetime.now()
-            picked = self.selected_times()
+            table = dict(SLOTS)
+            picked = []
+            for ds, names in sorted(self.slot_sel.items()):
+                try:
+                    d = datetime.strptime(str(ds), "%Y-%m-%d").date()
+                except (ValueError, TypeError):
+                    continue
+                for name in sorted(names):
+                    hhmm = table.get(name)
+                    if not hhmm:
+                        continue
+                    picked.append((slot_dt(d, hhmm), hhmm))
             if not picked:
                 messagebox.showwarning("提示", "请先在日历上选择发布日期，再勾选发布时段")
                 return
             times, skipped = [], []
-            for t in picked:
-                ds_t = t.strftime("%Y-%m-%d")
-                busy, _ = day_summary(self._history, ds_t)
-                if t <= now:
-                    skipped.append(t.strftime("%m-%d %H:%M") + " 已过")
-                elif t.strftime("%H:%M") in busy:
-                    skipped.append(t.strftime("%m-%d %H:%M") + " 已发")
+            booking_keys = {}
+            for when, hhmm in sorted(picked):
+                booking_keys[when] = hhmm
+                busy, _ = day_summary(self._history, when.strftime("%Y-%m-%d"))
+                if when <= now:
+                    skipped.append("%s %s 已过" % (when.strftime("%m-%d"), hhmm))
+                elif hhmm in busy:
+                    skipped.append("%s %s 已发" % (when.strftime("%m-%d"), hhmm))
                 else:
-                    times.append(t)
+                    times.append(when)
             if not times:
                 messagebox.showwarning("提示", "选中的时段都已过或已发布过，请重新选择")
                 return
@@ -1166,7 +1186,7 @@ class App:
                     "video": video,
                     "schedule": when.strftime("%Y-%m-%d %H:%M") if when else None,
                     "date": when.strftime("%Y-%m-%d") if when else None,
-                    "slot": when.strftime("%H:%M") if when else None,
+                    "slot": booking_keys.get(when, when.strftime("%H:%M")) if when else None,
                     "hist": None,
                     "title": title or os.path.splitext(os.path.basename(video))[0],
                     "desc": desc,
