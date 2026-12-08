@@ -470,15 +470,16 @@ class App:
 
         prow = ttk.Frame(self.ctrl_wrap)
         prow.pack(fill="x", padx=10, pady=(8, 2))
-        ttk.Label(prow, text="平台", font=FONT).pack(side="left", padx=(0, 6))
         for key, label in PLATFORMS:
-            ttk.Checkbutton(prow, text=label, variable=self.var_platform[key]).pack(side="left", padx=(0, 8))
-        ttk.Label(prow, text="账号").pack(side="left", padx=(16, 4))
-        ttk.Entry(prow, textvariable=self.var_account, width=10).pack(side="left")
+            r = ttk.Frame(prow)
+            r.pack(fill="x", padx=10, pady=(2, 2))
+            ttk.Checkbutton(r, text=label, variable=self.var_platform[key]).pack(side="left")
+            ttk.Button(r, text="登录", command=lambda k=key: self._run_login(k)).pack(side="left", padx=(8, 0))
 
         trow = ttk.Frame(self.ctrl_wrap)
         trow.pack(fill="x", padx=10, pady=(2, 2))
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
+        ttk.Button(trow, text="检查登录", command=lambda: self._run_login_check(), width=6).pack(side="left", padx=(8, 0))
         ttk.Label(trow, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=FONT,
                   foreground=COLOR_GRAY).pack(side="left", padx=(12, 0))
 
@@ -1072,6 +1073,61 @@ class App:
             names = dict(PLATFORMS)
             parts.append("平台 " + "/".join(names[p] for p in plats))
         self.lbl_preview.config(text="    |    ".join(parts))
+
+    def _run_login_check(self, platform: str | None = None):
+        """执行 `sau <platform> check` 检查各平台登录态（默认检查已勾选的平台）。"""
+        plats: list[str] = []
+        if platform:
+            plats = [platform] if platform in self.var_platform else []
+        else:
+            plats = [k for k, v in self.var_platform.items() if v.get()]
+        if not plats:
+            messagebox.showinfo("检查登录", "先勾选要检查的平台")
+            return
+
+        def _go():
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
+            for p in plats:
+                try:
+                    code = subprocess.call(
+                        [SAU, p, "check", "--account", self.var_account.get().strip() or "main"],
+                        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, encoding="utf-8", errors="replace", env=env,
+                        creationflags=0x08000000 if os.name == "nt" else 0, timeout=300,
+                    )
+                    self.ui_queue.put(("log", "检查 %s 登录完成（退出码 %s）" % (p, code), "dim"))
+                except Exception as exc:
+                    self.ui_queue.put(("log", "检查 %s 登录异常：%s" % (p, exc), "err"))
+
+        threading.Thread(target=_go, daemon=True).start()
+
+    def _run_login(self, platform: str):
+        """执行 `sau <platform> login --account <xxx> --headed`，点按钮后在后台跑扫码登录。"""
+        if not os.path.exists(SAU):
+            messagebox.showerror("环境缺失", "没有找到 %s" % SAU)
+            return
+        cmd = [SAU, platform, "login", "--account", self.var_account.get().strip() or "main"]
+        if self.var_headed.get():
+            cmd.append("--headed")
+        self.log_line("$ " + " ".join(cmd), "dim")
+
+        def _go():
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
+            try:
+                code = subprocess.call(
+                    cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", env=env,
+                    creationflags=0x08000000 if os.name == "nt" else 0, timeout=1800,
+                )
+                self.ui_queue.put(("log", "登录 %s 完成（退出码 %s）" % (platform, code), "dim"))
+            except Exception as exc:
+                self.ui_queue.put(("log", "登录 %s 异常：%s" % (platform, exc), "err"))
+
+        threading.Thread(target=_go, daemon=True).start()
 
     # ------------------------------------------------------------ 日志/状态
     def log_line(self, text, tag=None):
