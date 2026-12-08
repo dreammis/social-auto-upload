@@ -426,17 +426,17 @@ class App:
         # ---------------- 左侧：文案
         self.tbox = tbox = ttk.LabelFrame(left, text=" 文案 ")
         tbox.columnconfigure(1, weight=1)
-        ttk.Label(tbox, text="标题").grid(row=0, column=0, sticky="w", padx=10, pady=3)
-        ttk.Entry(tbox, textvariable=self.var_title).grid(row=0, column=1, sticky="ew", pady=3, padx=(0, 10))
-        ttk.Label(tbox, text="简介").grid(row=1, column=0, sticky="w", padx=10, pady=3)
-        ttk.Entry(tbox, textvariable=self.var_desc).grid(row=1, column=1, sticky="ew", pady=3, padx=(0, 10))
-        ttk.Label(tbox, text="标签").grid(row=2, column=0, sticky="w", padx=10, pady=3)
-        ttk.Entry(tbox, textvariable=self.var_tags, state="readonly").grid(row=2, column=1, sticky="ew", pady=3, padx=(0, 10))
+        ttk.Label(tbox, text="标题").grid(row=0, column=0, sticky="w", padx=10, pady=1)
+        ttk.Entry(tbox, textvariable=self.var_title).grid(row=0, column=1, sticky="ew", pady=1, padx=(0, 10))
+        ttk.Label(tbox, text="简介").grid(row=1, column=0, sticky="w", padx=10, pady=1)
+        ttk.Entry(tbox, textvariable=self.var_desc).grid(row=1, column=1, sticky="ew", pady=1, padx=(0, 10))
+        ttk.Label(tbox, text="标签").grid(row=2, column=0, sticky="w", padx=10, pady=1)
+        ttk.Entry(tbox, textvariable=self.var_tags, state="readonly").grid(row=2, column=1, sticky="ew", pady=1, padx=(0, 10))
         # 标签勾选区（_rebuild_tag_checks）即直接编辑口，此处不再保留“选择”按钮
 
         # 勾选区：放在“标签”下面，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
         tag_checks = ttk.Frame(tbox)
-        tag_checks.grid(row=3, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 2))
+        tag_checks.grid(row=2, column=2, columnspan=3, sticky="w", padx=10, pady=(0, 2))
         for c in range(6):
             tag_checks.columnconfigure(c, weight=1)
         self.tag_checks_frame = tag_checks
@@ -484,7 +484,6 @@ class App:
 
         self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
-        ttk.Button(self.ctrl_wrap, text="拉大", command=self._enlarge_publish, width=6).pack(anchor="w", padx=12, pady=(0, 8))
 
         # ---------------- 左侧：操作
         abox = ttk.Frame(left)
@@ -1073,16 +1072,6 @@ class App:
             names = dict(PLATFORMS)
             parts.append("平台 " + "/".join(names[p] for p in plats))
         self.lbl_preview.config(text="    |    ".join(parts))
-
-    def _enlarge_publish(self):
-        """把发布区域高度拉大到跟文案区域同一高度。"""
-        try:
-            need = int(self.tbox.winfo_reqheight()) + 20
-            self.ctrl_wrap.config(height=need)
-            self.sched.config(height=need)
-            self.log_line("发布区域已拉大至 %.0f" % need, "dim")
-        except Exception:
-            pass
 
     # ------------------------------------------------------------ 日志/状态
     def log_line(self, text, tag=None):
