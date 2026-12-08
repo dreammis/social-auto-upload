@@ -6,6 +6,7 @@ updateall - 四平台视频发布面板（抖音 / 快手 / 小红书 / 视频�
 双击 updateall.bat 启动。可多开，窗口标题自动带 #编号。
 """
 
+import calendar
 import ctypes
 import json
 import os
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import threading
 import traceback
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -51,6 +52,9 @@ SLOTS = [
 
 TAGS_INI = os.path.join(ROOT, "tags.ini")
 LOGDIR = os.path.join(ROOT, "logs")
+# 发布历史：{日期: {时段HH:MM: [记录]}}，日历上的数字和“已发时段变灰”都来自这里
+HISTORY = os.path.join(RUNTIME, "publish_history.json")
+HIST_LOCK = threading.Lock()
 JOB_TIMEOUT = 900  # 单个平台任务最长等待秒数，超时强杀并继续下一个
 
 # 匹配 loguru 等输出里的 ANSI 颜色转义，如 \x1b[38;2;112;172;222m ... \x1b[0m
@@ -205,21 +209,12 @@ def release_instance(path):
 
 
 # ================================================================ 时间计算
-def compute_times(slot_names, delay_days, now=None):
-    """把时段换算成具体发布时间点（延迟 N 天后的整点，已过期则顺延一天）。"""
-    now = now or datetime.now()
-    base = (now + timedelta(days=int(delay_days))).date()
-    table = dict(SLOTS)
-    out = []
-    for name in slot_names:
-        if name not in table:
-            continue
-        h, m = [int(x) for x in table[name].split(":")]
-        dt = datetime.combine(base, time(h, m))
-        if dt <= now:
-            dt += timedelta(days=1)
-        out.append(dt)
-    return sorted(out)
+def month_first(y, m, delta=0):
+    """y 年 m 月再加 delta 个月，返回那个月的 1 号（用于日历翻页）。"""
+    m2 = m + delta
+    y2 = y + (m2 - 1) // 12
+    m2 = (m2 - 1) % 12 + 1
+    return date(y2, m2, 1)
 
 
 def assign_times(videos, times):
@@ -232,6 +227,71 @@ def assign_times(videos, times):
         t = times[i % n] + timedelta(days=i // n)
         jobs.append((v, t))
     return jobs
+
+
+# ================================================================ 发布历史
+def load_history():
+    """读取发布历史：{日期: {时段HH:MM: [记录...]}}。"""
+    try:
+        with open(HISTORY, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_history(data):
+    try:
+        os.makedirs(RUNTIME, exist_ok=True)
+        with open(HISTORY, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+
+
+def history_add(date_str, hhmm, video, platform, status="pending"):
+    """登记一条发布记录，返回 (日期, 时段, 下标)，任务结束后用它回写状态。"""
+    with HIST_LOCK:
+        data = load_history()
+        items = data.setdefault(date_str, {}).setdefault(hhmm, [])
+        items.append({
+            "video": video,
+            "name": os.path.basename(video),
+            "platform": platform,
+            "status": status,
+            "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        })
+        _save_history(data)
+        return date_str, hhmm, len(items) - 1
+
+
+def history_update(key, status):
+    """把某条记录改成 ok / fail。key 来自 history_add。"""
+    if not key:
+        return
+    date_str, hhmm, idx = key
+    with HIST_LOCK:
+        data = load_history()
+        try:
+            data[date_str][hhmm][idx]["status"] = status
+        except (KeyError, IndexError, TypeError):
+            return
+        _save_history(data)
+
+
+def day_summary(data, day_str):
+    """某天占用情况：(已发/已排的时段集合 HH:MM, 已发/已排的视频条数)。
+
+    失败、取消的记录不算占用，方便重发。
+    """
+    slots = set()
+    videos = set()
+    for hhmm, items in (data.get(day_str) or {}).items():
+        for it in items:
+            if it.get("status") in ("ok", "pending"):
+                slots.add(hhmm)
+                videos.add(it.get("name") or it.get("video") or "")
+    return slots, len(videos)
 
 
 # ================================================================ 主界面
@@ -252,6 +312,11 @@ class App:
         h = min(800, int(sh / sc * 0.90))
         self.root.geometry("%dx%d" % (w, h))
         self.root.minsize(1000, 660)
+        # 启动即最大化
+        try:
+            self.root.state("zoomed")
+        except Exception:
+            pass
 
         self.ui_queue = queue.Queue()
         self.running = False
@@ -268,13 +333,18 @@ class App:
         self.var_desc = tk.StringVar()
         self.var_tags = tk.StringVar()
         self.var_mode = tk.StringVar(value="now")
-        self.var_delay = tk.IntVar(value=1)
-        self.var_slot = tk.StringVar(value="上午")
+        # 定时发布：{日期 "YYYY-MM-DD": {时段名, ...}}；点日历某天 → 右侧勾时段
+        self.slot_sel = {}
+        self.cal_month = date.today().replace(day=1)
+        self.cal_date = date.today()
+        self.slot_vars = {}
+        self.slot_widgets = {}
+        self._history = load_history()
+        self._sched_visible = False
         self.var_headed = tk.BooleanVar(value=False)
         self.var_debug = tk.BooleanVar(value=False)
-        self.slot_buttons = []
         self.status_labels = {}
-        self.tag_check_cols = 2
+        self.tag_check_cols = 4
         self.file_names = []
         self.file_paths = []
 
@@ -355,15 +425,14 @@ class App:
         ttk.Entry(tbox, textvariable=self.var_tags, state="readonly").grid(row=2, column=1, sticky="ew", pady=3, padx=(0, 10))
         ttk.Button(tbox, text="选择", width=5, command=self.pick_tags).grid(row=2, column=2, sticky="e", padx=(0, 10), pady=3)
 
-        # 勾选区：放在“标签”下面，多选（默认两列；窗口最大化时自动切换为 4 列）
+        # 勾选区：放在“标签”下面，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
         tag_checks = ttk.Frame(tbox)
         tag_checks.grid(row=3, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 2))
-        tag_checks.columnconfigure(0, weight=1)
-        tag_checks.columnconfigure(1, weight=1)
-        tag_checks.columnconfigure(2, weight=1)
+        for c in range(6):
+            tag_checks.columnconfigure(c, weight=1)
         self.tag_checks_frame = tag_checks
         self.tag_checks = {}
-        self._rebuild_tag_checks(2)
+        self._rebuild_tag_checks(4)
         self.tag_checks_frame.bind("<Configure>", self._on_tag_checks_configure)
         self.root.bind("<Configure>", self._on_tag_checks_configure)
 
@@ -392,23 +461,14 @@ class App:
                         command=self._refresh_preview).pack(side="left")
         ttk.Radiobutton(trow, text="定时发布", value="schedule", variable=self.var_mode,
                         command=self._refresh_preview).pack(side="left", padx=(16, 0))
-        ttk.Label(trow, text="延迟").pack(side="left", padx=(16, 4))
-        self.spin_delay = ttk.Spinbox(trow, from_=1, to=15, width=4, justify="center",
-                                      textvariable=self.var_delay, command=self._refresh_preview)
-        self.spin_delay.pack(side="left")
-        ttk.Label(trow, text="天后").pack(side="left", padx=4)
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
+        ttk.Label(trow, text="日历点日期 → 右侧勾时段；灰色 = 已发/已过", font=FONT,
+                  foreground=COLOR_GRAY).pack(side="left", padx=(12, 0))
 
-        srow = ttk.Frame(sbox)
-        srow.pack(fill="x", padx=10, pady=(2, 2))
-        ttk.Label(srow, text="时段").pack(side="left", padx=(0, 6))
-        grid = ttk.Frame(srow)
-        grid.pack(side="left")
-        for i, (name, hhmm) in enumerate(SLOTS):
-            rb = ttk.Radiobutton(grid, text="%s %s" % (name, hhmm), value=name,
-                                 variable=self.var_slot, command=self._refresh_preview)
-            rb.grid(row=i // 5, column=i % 5, sticky="w", padx=(0, 8), pady=1)
-            self.slot_buttons.append(rb)
+        # 日历 + 时段面板：只在“定时发布”时显示，把空间让给视频列表
+        self.sched = ttk.Frame(sbox)
+        self._build_calendar(self.sched)
+        self._build_slots(self.sched)
 
         self.lbl_preview = ttk.Label(sbox, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
         self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
@@ -455,8 +515,6 @@ class App:
         self.log.tag_config("dim", foreground="#8a8a8a")
 
         self.var_mode.trace_add("write", lambda *a: self._refresh_preview())
-        self.var_delay.trace_add("write", lambda *a: self._refresh_preview())
-        self.var_slot.trace_add("write", lambda *a: self._refresh_preview())
 
     # ------------------------------------------------------------ 自动保存
     def _bind_autosave(self):
@@ -484,9 +542,9 @@ class App:
         self._save_config()
 
     def _rebuild_tag_checks(self, cols=None):
-        """（重新）生成勾选区；cols 为每列数量，不传则沿用当前设置。tags.ini 保存后调用，实现“保存→界面更新”。"""
+        """（重新）生成勾选区；cols 为列数，不传则沿用当前设置。tags.ini 保存后调用，实现“保存→界面更新”。"""
         if cols is None:
-            cols = getattr(self, "tag_check_cols", 2)
+            cols = getattr(self, "tag_check_cols", 4)
         frame = getattr(self, "tag_checks_frame", None)
         if frame is None:
             return
@@ -498,7 +556,7 @@ class App:
             var = tk.BooleanVar(value=tag_name in self._selected_tags())
             self.tag_checks[tag_name] = var
             cb = ttk.Checkbutton(frame, text=tag_name, variable=var, command=lambda tn=tag_name, v=var: self._on_tag_check(tn, v))
-            cb.grid(row=row, column=col, sticky="w", padx=(0, 24), pady=2)
+            cb.grid(row=row, column=col, sticky="w", padx=(0, 10), pady=0)
         self.tag_check_cols = cols
         self._sync_tag_checks()
 
@@ -509,9 +567,9 @@ class App:
             return False
 
     def _on_tag_checks_configure(self, event=None):
-        """窗口最大化时标签勾选区可改为 4 列（恢复窗口后回到 2 列）。"""
-        cols = 4 if self._is_window_zoomed() else 2
-        if cols != getattr(self, "tag_check_cols", 2):
+        """窗口最大化时标签勾选区改为 6 列（恢复窗口后回到 4 列）。"""
+        cols = 6 if self._is_window_zoomed() else 4
+        if cols != getattr(self, "tag_check_cols", 4):
             self._rebuild_tag_checks(cols)
 
     def _update_tbox_title(self):
@@ -764,33 +822,239 @@ class App:
                     out.append(p)
         return out
 
+    # ------------------------------------------------------------ 日历 / 时段
+    CELL_W = 34
+    CELL_H = 26
+
+    def _build_calendar(self, parent):
+        box = ttk.LabelFrame(parent, text=" 日期 ")
+        box.pack(side="left", fill="y")
+
+        head = ttk.Frame(box)
+        head.pack(fill="x", padx=4, pady=(4, 2))
+        ttk.Button(head, text="‹", width=2, command=lambda: self._shift_month(-1)).pack(side="left")
+        self.lbl_month = ttk.Label(head, text="", width=9, anchor="center",
+                                   font=("Microsoft YaHei UI", 9, "bold"))
+        self.lbl_month.pack(side="left", padx=2)
+        ttk.Button(head, text="›", width=2, command=lambda: self._shift_month(1)).pack(side="left")
+        ttk.Button(head, text="今天", width=5, command=self._goto_today).pack(side="left", padx=(8, 0))
+
+        self.cal_grid = tk.Frame(box)
+        self.cal_grid.pack(padx=4, pady=(0, 4))
+        self.cal_cells = {}
+        self._render_calendar()
+
+    def _render_calendar(self):
+        grid = getattr(self, "cal_grid", None)
+        if grid is None:
+            return
+        self._history = load_history()
+        for w in list(grid.winfo_children()):
+            w.destroy()
+        self.cal_cells = {}
+        self.lbl_month.config(text="%d年%d月" % (self.cal_month.year, self.cal_month.month))
+
+        for c, name in enumerate(("一", "二", "三", "四", "五", "六", "日")):
+            tk.Label(grid, text=name, font=("Microsoft YaHei UI", 8), fg=COLOR_GRAY).grid(
+                row=0, column=c, padx=1, pady=(0, 2))
+
+        today = date.today()
+        weeks = calendar.Calendar(firstweekday=0).monthdatescalendar(
+            self.cal_month.year, self.cal_month.month)
+        for r, week in enumerate(weeks, start=1):
+            for c, d in enumerate(week):
+                if d.month != self.cal_month.month:
+                    tk.Label(grid, text="", width=4).grid(row=r, column=c, padx=1, pady=1)
+                    continue
+                self._make_day_cell(grid, r, c, d, today)
+        self._render_slots()
+
+    def _make_day_cell(self, grid, r, c, d, today):
+        ds = d.strftime("%Y-%m-%d")
+        busy, published = day_summary(self._history, ds)
+        planned = len(self.slot_sel.get(ds) or ())
+        is_past = d < today
+        is_selected = (d == self.cal_date)
+
+        if is_selected:
+            bg, fg, border = "#1a6fb5", "#ffffff", "#1a6fb5"
+        elif is_past:
+            bg, fg, border = "#f2f2f2", "#b9b9b9", "#e6e6e6"
+        elif d == today:
+            bg, fg, border = "#e8f1fa", "#1a6fb5", "#1a6fb5"
+        else:
+            bg, fg, border = "#fbfbfb", "#222222", "#e2e2e2"
+
+        cell = tk.Frame(grid, width=self.CELL_W, height=self.CELL_H, bg=bg,
+                        highlightthickness=1, highlightbackground=border)
+        cell.grid(row=r, column=c, padx=1, pady=1)
+        cell.grid_propagate(False)
+
+        num = tk.Label(cell, text=str(d.day), bg=bg, fg=fg,
+                       font=("Microsoft YaHei UI", 9, "bold" if (is_selected or d == today) else "normal"))
+        num.place(relx=0.5, rely=0.46, anchor="center")
+
+        badge_n = planned or published
+        if badge_n:
+            badge = tk.Label(cell, text=str(badge_n), fg="#ffffff",
+                             bg="#1a6fb5" if planned else "#1e8e3e",
+                             font=("Microsoft YaHei UI", 7, "bold"), padx=2)
+            badge.place(relx=1.0, rely=0.0, anchor="ne")
+            badge.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
+
+        if not is_past:
+            for w in (cell, num):
+                w.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
+            try:
+                cell.configure(cursor="hand2")
+                num.configure(cursor="hand2")
+            except Exception:
+                pass
+        self.cal_cells[ds] = cell
+
+    def _on_cal_click(self, d):
+        """点某一天：选中它（今天及以后），并自动切到定时发布。"""
+        if d < date.today():
+            return
+        self.cal_date = d
+        if self.var_mode.get() != "schedule":
+            self.var_mode.set("schedule")
+        self.root.after_idle(self._after_schedule_change)
+
+    def _shift_month(self, delta):
+        first = month_first(self.cal_month.year, self.cal_month.month, delta)
+        if first < date.today().replace(day=1):
+            return
+        self.cal_month = first
+        if (self.cal_date.year, self.cal_date.month) != (first.year, first.month):
+            today = date.today()
+            self.cal_date = today if (today.year, today.month) == (first.year, first.month) else first
+        self._render_calendar()
+
+    def _goto_today(self):
+        today = date.today()
+        self.cal_month = today.replace(day=1)
+        self.cal_date = today
+        self._render_calendar()
+        self._refresh_preview()
+        self._save_config()
+
+    def _build_slots(self, parent):
+        box = ttk.LabelFrame(parent, text=" 时段 ")
+        box.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.slot_head = ttk.Label(box, text="", font=FONT, foreground=COLOR_BLUE)
+        self.slot_head.pack(anchor="w", padx=8, pady=(6, 0))
+        self.slot_frame = ttk.Frame(box)
+        self.slot_frame.pack(fill="both", expand=True, padx=8, pady=(3, 0))
+        ttk.Label(box, text="灰色 = 该时段已发布/已排，不能再选", font=("Microsoft YaHei UI", 8),
+                  foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(2, 6))
+        self._render_slots()
+
+    def _render_slots(self):
+        frame = getattr(self, "slot_frame", None)
+        if frame is None:
+            return
+        for w in list(frame.winfo_children()):
+            w.destroy()
+        self.slot_vars = {}
+        self.slot_widgets = {}
+
+        d = getattr(self, "cal_date", date.today())
+        ds = d.strftime("%Y-%m-%d")
+        busy, _ = day_summary(self._history, ds)
+        chosen = set(self.slot_sel.get(ds) or ())
+        now = datetime.now()
+        self.slot_head.config(
+            text="%02d-%02d%s 可勾选时段" % (d.month, d.day, "（今天）" if d == date.today() else ""))
+
+        for i, (name, hhmm) in enumerate(SLOTS):
+            h, m = [int(x) for x in hhmm.split(":")]
+            used = hhmm in busy
+            passed = datetime.combine(d, time(h, m)) <= now
+            if used:
+                text, state, enabled = "%s %s（已发）" % (name, hhmm), "disabled", False
+            elif passed:
+                text, state, enabled = "%s %s（已过）" % (name, hhmm), "disabled", False
+            else:
+                text, state, enabled = "%s %s" % (name, hhmm), "normal", True
+            var = tk.BooleanVar(value=enabled and name in chosen)
+            cb = ttk.Checkbutton(frame, text=text, variable=var, state=state)
+            if enabled:
+                cb.configure(command=lambda n=name, v=var: self._on_slot_toggle(n, v))
+            cb.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 14), pady=1)
+            self.slot_vars[name] = var
+            self.slot_widgets[name] = cb
+
+    def _on_slot_toggle(self, name, var):
+        d = getattr(self, "cal_date", date.today())
+        ds = d.strftime("%Y-%m-%d")
+        cur = set(self.slot_sel.get(ds) or ())
+        if var.get():
+            cur.add(name)
+        else:
+            cur.discard(name)
+        if cur:
+            self.slot_sel[ds] = cur
+        else:
+            self.slot_sel.pop(ds, None)
+        self.root.after_idle(self._after_schedule_change)
+
+    def _after_schedule_change(self):
+        self._render_calendar()
+        self._refresh_preview()
+        self._save_config()
+
+    def selected_times(self):
+        """把日历上勾选的 (日期, 时段) 展开成具体时间点，按时间排序。"""
+        table = dict(SLOTS)
+        out = []
+        for ds, names in self.slot_sel.items():
+            try:
+                d = datetime.strptime(ds, "%Y-%m-%d").date()
+            except (ValueError, TypeError):
+                continue
+            for name in names:
+                hhmm = table.get(name)
+                if not hhmm:
+                    continue
+                h, m = [int(x) for x in hhmm.split(":")]
+                out.append(datetime.combine(d, time(h, m)))
+        return sorted(out)
+
     # ------------------------------------------------------------ 预览
     def checked_platforms(self):
         return [k for k, _ in PLATFORMS if self.var_platform[k].get()]
 
     def _refresh_preview(self):
         sched_on = self.var_mode.get() == "schedule"
-        state = "normal" if sched_on else "disabled"
-        for w in [self.spin_delay] + self.slot_buttons:
-            try:
-                w.config(state=state)
-            except Exception:
-                pass
 
+        # 定时面板按需显示，立即发布时把高度还给视频列表
+        sched = getattr(self, "sched", None)
+        if sched is not None:
+            if sched_on and not self._sched_visible:
+                sched.pack(fill="x", padx=10, pady=(2, 2), before=self.lbl_preview)
+                self._sched_visible = True
+            elif not sched_on and self._sched_visible:
+                sched.pack_forget()
+                self._sched_visible = False
+
+        times = self.selected_times() if sched_on else []
         if not sched_on:
             txt = "将立即发布"
+        elif not times:
+            txt = "定时发布：还没选日期和时段（点左边日历的日期，再勾右边时段）"
         else:
-            try:
-                delay = int(self.var_delay.get())
-            except Exception:
-                delay = 1
-            ts = compute_times([self.var_slot.get()], delay)
-            txt = "定时到 %s" % (ts[0].strftime("%Y-%m-%d %H:%M") if ts else "-")
+            shown = "、".join(t.strftime("%m-%d %H:%M") for t in times[:6])
+            if len(times) > 6:
+                shown += " …"
+            txt = "定时 %d 个时段：%s" % (len(times), shown)
 
         parts = [txt]
         videos = self.selected_videos()
         if videos:
             parts.append("视频 %d 个" % len(videos))
+            if sched_on and times and len(videos) > len(times):
+                parts.append("视频多于时段，多出的顺延到次日同一时段")
         plats = self.checked_platforms()
         if plats:
             names = dict(PLATFORMS)
@@ -836,6 +1100,9 @@ class App:
                 elif kind == "done":
                     self.btn_run.config(state="normal")
                     self.btn_stop.config(state="disabled")
+                elif kind == "hist":
+                    self._history = load_history()
+                    self._render_calendar()
         except queue.Empty:
             pass
         self.root.after(120, self._drain_log)
@@ -868,15 +1135,26 @@ class App:
         tags = self.var_tags.get().strip()
 
         if self.var_mode.get() == "schedule":
-            try:
-                delay = int(self.var_delay.get())
-            except Exception:
-                messagebox.showwarning("提示", "延迟天数需要是 1-15 的整数")
+            now = datetime.now()
+            picked = self.selected_times()
+            if not picked:
+                messagebox.showwarning("提示", "请先在日历上选择发布日期，再勾选发布时段")
                 return
-            if not (1 <= delay <= 15):
-                messagebox.showwarning("提示", "延迟天数需要是 1-15 的整数")
+            times, skipped = [], []
+            for t in picked:
+                ds_t = t.strftime("%Y-%m-%d")
+                busy, _ = day_summary(self._history, ds_t)
+                if t <= now:
+                    skipped.append(t.strftime("%m-%d %H:%M") + " 已过")
+                elif t.strftime("%H:%M") in busy:
+                    skipped.append(t.strftime("%m-%d %H:%M") + " 已发")
+                else:
+                    times.append(t)
+            if not times:
+                messagebox.showwarning("提示", "选中的时段都已过或已发布过，请重新选择")
                 return
-            times = compute_times([self.var_slot.get()], delay)
+            if skipped:
+                self.log_line("跳过时段：%s" % "、".join(skipped), "dim")
         else:
             times = []
 
@@ -887,6 +1165,9 @@ class App:
                     "platform": p,
                     "video": video,
                     "schedule": when.strftime("%Y-%m-%d %H:%M") if when else None,
+                    "date": when.strftime("%Y-%m-%d") if when else None,
+                    "slot": when.strftime("%H:%M") if when else None,
+                    "hist": None,
                     "title": title or os.path.splitext(os.path.basename(video))[0],
                     "desc": desc,
                     "tags": tags,
@@ -899,6 +1180,11 @@ class App:
         ) + ("\n…" if len(jobs) > 12 else "")
         if not messagebox.askokcancel("确认发布", summary):
             return
+
+        # 定时任务先落库：日历立刻显示数字、对应时段变灰，避免重复排同一时段
+        for j in jobs:
+            if j["date"] and j["slot"]:
+                j["hist"] = history_add(j["date"], j["slot"], j["video"], j["platform"], "pending")
 
         self._save_config()
         self.running = True
@@ -942,6 +1228,8 @@ class App:
         for i, job in enumerate(jobs, 1):
             if self.stop_flag:
                 self.log_line("已停止，剩余任务取消", "err")
+                for rest in jobs[i - 1:]:
+                    history_update(rest.get("hist"), "fail")
                 self._set_status(job["platform"], "已停止", COLOR_RED)
                 break
             plat = job["platform"]
@@ -967,6 +1255,7 @@ class App:
 
             self.log_line("$ " + " ".join(c if " " not in c else '"%s"' % c for c in cmd[1:]), "dim")
             code = None
+            status = "fail"
             try:
                 creationflags = 0x08000000 if os.name == "nt" else 0
                 self.timed_out = False
@@ -997,6 +1286,7 @@ class App:
                     self._log_platform_hint(plat)
                 elif code == 0:
                     ok += 1
+                    status = "ok"
                     self._set_status(plat, "成功 ✓", COLOR_GREEN)
                     self.log_line("   ✓ 完成", "ok")
                 else:
@@ -1011,11 +1301,14 @@ class App:
                 self.log_line("   ✗ 调用异常：%s" % e, "err")
                 self._log_platform_hint(plat)
 
+            history_update(job.get("hist"), status)
+
         self._set_prog(len(jobs) if not self.stop_flag else 0, "完成")
         self.log_line("全部结束：成功 %d，失败 %d" % (ok, fail), "info")
         if self.log_file:
             self.log_line("完整日志：%s" % self.log_file, "dim")
         self.running = False
+        self.ui_queue.put(("hist",))
         self.ui_queue.put(("done",))
 
     def _kill_timeout(self, proc):
@@ -1047,10 +1340,6 @@ class App:
 
     # ------------------------------------------------------------ 配置
     def _save_config(self):
-        try:
-            delay = int(self.var_delay.get())
-        except Exception:
-            delay = 1
         data = {
             "platforms": {k: v.get() for k, v in self.var_platform.items()},
             "account": self.var_account.get(),
@@ -1059,8 +1348,8 @@ class App:
             "desc": self.var_desc.get(),
             "tags": self.var_tags.get(),
             "mode": self.var_mode.get(),
-            "delay": delay,
-            "slot": self.var_slot.get(),
+            "schedule": {ds: sorted(names) for ds, names in self.slot_sel.items() if names},
+            "cal_month": self.cal_month.strftime("%Y-%m"),
         }
         try:
             with open(CONFIG, "w", encoding="utf-8") as f:
@@ -1093,10 +1382,44 @@ class App:
                 getattr(self, "var_" + key).set(d[key])
         if d.get("mode") in ("now", "schedule"):
             self.var_mode.set(d["mode"])
-        if isinstance(d.get("delay"), int) and 1 <= d["delay"] <= 15:
-            self.var_delay.set(d["delay"])
-        if d.get("slot") in dict(SLOTS):
-            self.var_slot.set(d["slot"])
+
+        # 定时选择：{日期: [时段名]}，过期的日期直接丢掉
+        today = date.today()
+        table = dict(SLOTS)
+        sch = d.get("schedule")
+        if isinstance(sch, dict):
+            for ds in list(sch):
+                try:
+                    dd = datetime.strptime(str(ds), "%Y-%m-%d").date()
+                except (ValueError, TypeError):
+                    continue
+                if dd < today:
+                    continue
+                keep = {n for n in (sch.get(ds) or []) if n in table}
+                if keep:
+                    self.slot_sel[ds] = keep
+
+        # 旧配置兼容：delay 天 + 单个 slot
+        if not self.slot_sel and d.get("mode") == "schedule" and d.get("slot") in table:
+            try:
+                delay = int(d.get("delay") or 1)
+            except Exception:
+                delay = 1
+            dd = today + timedelta(days=max(0, delay))
+            self.slot_sel[dd.strftime("%Y-%m-%d")] = {d["slot"]}
+
+        cm = d.get("cal_month")
+        if isinstance(cm, str):
+            try:
+                y, m = [int(x) for x in cm.split("-")]
+                first = date(y, m, 1)
+                if first >= today.replace(day=1):
+                    self.cal_month = first
+                    if (self.cal_date.year, self.cal_date.month) != (y, m):
+                        self.cal_date = today if (today.year, today.month) == (y, m) else first
+            except (ValueError, TypeError):
+                pass
+        self._render_calendar()
 
     # ------------------------------------------------------------ 关闭
     def on_close(self):
