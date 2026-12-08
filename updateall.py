@@ -437,7 +437,7 @@ class App:
         self.tlab = tlab = ttk.LabelFrame(left, text=" 标签选择 ")
         tlab.columnconfigure(1, weight=1)
         ttk.Label(tlab, text="标签").grid(row=0, column=0, sticky="w", padx=10, pady=1)
-        ttk.Entry(tlab, textvariable=self.var_tags, state="readonly").grid(row=0, column=1, sticky="ew", pady=1, padx=(0, 10))
+        ttk.Entry(tlab, textvariable=self.var_tags, state="readonly", font=("Microsoft YaHei UI", 11), width=4).grid(row=0, column=1, sticky="w", pady=1, padx=(0, 10))
         # 勾选区（_rebuild_tag_checks）即直接编辑口，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
         tag_checks = ttk.Frame(tlab)
         tag_checks.grid(row=0, column=2, columnspan=3, sticky="w", padx=10, pady=(0, 2))
@@ -448,9 +448,9 @@ class App:
         self._rebuild_tag_checks(4)
         self.tag_checks_frame.bind("<Configure>", self._on_tag_checks_configure)
         self.root.bind("<Configure>", self._on_tag_checks_configure)
-        # 编辑按钮：放到勾选区域最下面，靠右
+        # 编辑按钮：放到勾选群 的右边
         tag_actions = ttk.Frame(tlab)
-        tag_actions.grid(row=1, column=0, columnspan=3, sticky="e", padx=10, pady=(0, 0))
+        tag_actions.grid(row=0, column=5, sticky="e", padx=(6, 0))
         self.btn_edit_tags = ttk.Button(tag_actions, text="编辑", command=self.edit_tags, width=5)
         self.btn_edit_tags.grid(row=0, column=0, sticky="e")
         tlab.rowconfigure(2, minsize=4)
@@ -477,11 +477,11 @@ class App:
             r = ttk.Frame(prow)
             r.pack(fill="x", padx=10, pady=(2, 2))
             ttk.Checkbutton(r, text=label, variable=self.var_platform[key]).pack(side="left")
-            ttk.Button(r, text="登录", command=lambda k=key: self._run_login(k)).pack(side="left", padx=(8, 0))
+            ttk.Button(r, text="登录", command=lambda k=key: self._run_login(k), width=6).pack(side="left", padx=(8, 0))
 
         trow = ttk.Frame(self.ctrl_wrap)
         trow.pack(fill="x", padx=10, pady=(2, 2))
-        ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(20, 0))
+        ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(0, 0))
         ttk.Button(trow, text="检查登录", command=lambda: self._run_login_check(), width=6).pack(side="left", padx=(8, 0))
 
         self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
@@ -855,7 +855,7 @@ class App:
         head.pack(fill="x", padx=4, pady=(4, 2))
         ttk.Button(head, text="‹", width=2, command=lambda: self._shift_month(-1)).pack(side="left")
         self.lbl_month = ttk.Label(head, text="", width=9, anchor="center",
-                                   font=("Microsoft YaHei UI", 9, "bold"))
+                                   font=("Microsoft YaHei UI", 10, "bold"), foreground="#ffffff")
         self.lbl_month.pack(side="left", padx=2)
         ttk.Button(head, text="›", width=2, command=lambda: self._shift_month(1)).pack(side="left")
         ttk.Button(head, text="今天", width=5, command=self._goto_today).pack(side="left", padx=(8, 0))
@@ -876,7 +876,7 @@ class App:
         self.lbl_month.config(text="%d年%d月" % (self.cal_month.year, self.cal_month.month))
 
         for c, name in enumerate(("一", "二", "三", "四", "五", "六", "日")):
-            tk.Label(grid, text=name, font=("Microsoft YaHei UI", 8), fg=COLOR_GRAY).grid(
+            tk.Label(grid, text=name, font=("Microsoft YaHei UI", 9), fg="#ffffff").grid(
                 row=0, column=c, padx=1, pady=(0, 2))
 
         today = date.today()
@@ -900,26 +900,26 @@ class App:
         if is_selected:
             bg, fg, border = "#1a6fb5", "#ffffff", "#1a6fb5"
         elif is_past:
-            bg, fg, border = "#f2f2f2", "#b9b9b9", "#e6e6e6"
+            bg, fg, border = "#3a3a3a", "#ffffff", "#555555"
         elif d == today:
-            bg, fg, border = "#e8f1fa", "#1a6fb5", "#1a6fb5"
+            bg, fg, border = "#155e94", "#ffffff", "#1a6fb5"
         else:
-            bg, fg, border = "#fbfbfb", "#222222", "#e2e2e2"
+            bg, fg, border = "#2b2b2b", "#ffffff", "#444444"
 
         cell = tk.Frame(grid, width=self.CELL_W, height=self.CELL_H, bg=bg,
                         highlightthickness=1, highlightbackground=border)
         cell.grid(row=r, column=c, padx=1, pady=1)
         cell.grid_propagate(False)
 
-        num = tk.Label(cell, text=str(d.day), bg=bg, fg=fg,
-                       font=("Microsoft YaHei UI", 9, "bold" if (is_selected or d == today) else "normal"))
+        num = tk.Label(cell, text=str(d.day), bg=bg, fg="#ffffff",
+                       font=("Microsoft YaHei UI", 10, "bold" if (is_selected or d == today) else "normal"))
         num.place(relx=0.5, rely=0.42, anchor="center")
 
         badge_n = planned or published
         if badge_n:
             badge = tk.Label(cell, text=str(badge_n), fg="#ffffff",
                              bg="#1a6fb5" if planned else "#1e8e3e",
-                             font=("Microsoft YaHei UI", 7, "bold"), padx=2)
+                             font=("Microsoft YaHei UI", 8, "bold"), padx=2)
             badge.place(relx=1.0, rely=1.0, anchor="se", x=-2, y=-2)
             badge.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
 
@@ -963,14 +963,14 @@ class App:
     def _build_slots(self, parent):
         box = ttk.LabelFrame(parent, text=" 时段 ")
         box.pack(side="left", fill="both", expand=True, padx=(8, 0))
-        self.slot_head = ttk.Label(box, text="", font=FONT, foreground=COLOR_BLUE)
+        self.slot_head = ttk.Label(box, text="", font=("Microsoft YaHei UI", 10), foreground="#ffffff")
         self.slot_head.pack(anchor="w", padx=8, pady=(6, 0))
         self.slot_frame = ttk.Frame(box)
         self.slot_frame.pack(fill="both", expand=True, padx=8, pady=(3, 0))
-        ttk.Label(box, text="灰色 = 该时段已发布/已排，不能再选", font=("Microsoft YaHei UI", 8),
-                  foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(2, 6))
-        ttk.Label(box, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=("Microsoft YaHei UI", 9),
-                  foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(0, 6))
+        ttk.Label(box, text="灰色 = 该时段已发布/已排，不能再选", font=("Microsoft YaHei UI", 9),
+                  foreground="#ffffff").pack(anchor="w", padx=8, pady=(2, 6))
+        ttk.Label(box, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=("Microsoft YaHei UI", 10),
+                  foreground="#ffffff").pack(anchor="w", padx=8, pady=(0, 6))
         self._render_slots()
 
     def _render_slots(self):
@@ -1001,7 +1001,7 @@ class App:
             else:
                 text, state, enabled = "%s %s" % (name, hhmm), "normal", True
             var = tk.BooleanVar(value=enabled and name in chosen)
-            cb = ttk.Checkbutton(frame, text=text, variable=var, state=state)
+            cb = tk.Checkbutton(frame, text=text, variable=var, state=state, font=("Microsoft YaHei UI", 10), bg="#2b2b2b", fg="#ffffff")
             if enabled:
                 cb.configure(command=lambda n=name, v=var: self._on_slot_toggle(n, v))
             cb.grid(row=i // 2, column=i % 2, sticky="w", padx=(0, 14), pady=1)
