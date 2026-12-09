@@ -96,4 +96,7 @@ async def fill_dayu_schedule(page: Page, value: datetime | None) -> None:
     await expect(minute).not_to_have_class(re.compile(r"\bdisabled\b"))
     await minute.click()
     await expect(picker).to_have_count(0)
-    await expect(widget.locator("input")).to_have_value(target.strftime("%Y年%m月%d日 %H:%M"))
+    # 中文不放进 strftime 格式串，避免 Windows 非中文代码页下 UnicodeEncodeError。
+    await expect(widget.locator("input")).to_have_value(
+        f"{target.year}年{target.month:02d}月{target.day:02d}日 {target:%H:%M}"
+    )

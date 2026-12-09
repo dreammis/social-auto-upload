@@ -553,7 +553,8 @@ class TencentBaseUploader(BaseVideoUploader):
         await label_element.click()
         await page.click('input[placeholder="请选择发表时间"]')
 
-        current_month = publish_date.strftime("%m月")
+        # 中文不放进 strftime 格式串，避免 Windows 非中文代码页下 UnicodeEncodeError。
+        current_month = f"{publish_date.month:02d}月"
         page_month = await page.inner_text('span.weui-desktop-picker__panel__label:has-text("月")')
         if page_month != current_month:
             await page.click("button.weui-desktop-btn__icon__right")
