@@ -464,7 +464,7 @@ class App:
         # ---------------- 左侧：发布区域（日历 + 时段 | 发布控制）
         sbox = ttk.LabelFrame(left, text=" 发布 ")
 
-        # 行：日历（放左）+ 时段（中） | 发布控制（右：平台/账号/显示浏览器/预览）
+        # 行：日历（放左）+ 时段（中） | 发布控制（右：平台/账号/显示浏览器）
         self.sched = ttk.Frame(sbox)
         self.sched.pack(fill="x", pady=(8, 2))
         self.cal_wrap = ttk.Frame(self.sched)
@@ -489,8 +489,9 @@ class App:
         ttk.Checkbutton(trow, text="显示浏览器", variable=self.var_headed).pack(side="left", padx=(0, 0))
         ttk.Button(trow, text="检查登录", command=lambda: self._run_login_check(), width=10).pack(side="left", padx=(8, 0))
 
-        self.lbl_preview = ttk.Label(self.ctrl_wrap, text="", font=FONT, foreground=COLOR_BLUE, wraplength=700)
-        self.lbl_preview.pack(anchor="w", padx=12, pady=(4, 8))
+        # 选择状态：放在发布区域最底部，单独一行、占满宽度
+        self.lbl_preview = ttk.Label(sbox, text="", font=FONT, foreground=COLOR_BLUE)
+        self.lbl_preview.pack(fill="x", padx=12, pady=(2, 8))
 
         # ---------------- 左侧：操作
         abox = ttk.Frame(left)
