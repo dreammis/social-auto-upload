@@ -75,18 +75,56 @@ class RecordingLocator(FakeLocator):
         self.actions.append(("wait_for", kwargs))
 
 
+class TopicItem:
+    def __init__(self, text, clicks):
+        self.text = text
+        self._clicks = clicks
+
+    async def inner_text(self, **kwargs):
+        if self.text is None:
+            raise RuntimeError("element is not attached to the DOM")
+        return self.text
+
+    async def click(self):
+        self._clicks.append(self.text)
+
+
+class TopicItems:
+    """话题候选列表；snapshots 依次模拟每次轮询时边打字边刷新的候选。"""
+
+    def __init__(self, *snapshots):
+        self.snapshots = list(snapshots) or [["#话题1"]]
+        self.polls = 0
+        self.clicks = []
+
+    def _current(self):
+        return self.snapshots[min(self.polls, len(self.snapshots) - 1)]
+
+    async def count(self):
+        return len(self._current())
+
+    def nth(self, index):
+        return TopicItem(self._current()[index], self.clicks)
+
+
 class RecordingPage:
-    def __init__(self):
+    def __init__(self, topic_items=None):
         self.keyboard = RecordingKeyboard()
+        self.topic_items = topic_items or TopicItems()
+        self.waits = []
         self.locators = {
             'input[placeholder*="填写标题"]': RecordingLocator("title"),
             'p[data-placeholder*="输入正文描述"]': RecordingLocator("desc"),
             '#creator-editor-topic-container': RecordingLocator("topic-container"),
-            '#creator-editor-topic-container .item': RecordingLocator("topic-item"),
+            '#creator-editor-topic-container .item': self.topic_items,
         }
 
     def locator(self, selector):
         return self.locators[selector]
+
+    async def wait_for_timeout(self, timeout):
+        self.waits.append(timeout)
+        self.topic_items.polls += 1
 
 
 class XiaohongshuUploaderTests(unittest.TestCase):
@@ -241,10 +279,61 @@ class XiaohongshuUploaderTests(unittest.TestCase):
         )
         self.assertIn(("type", "描述内容", None), page.keyboard.actions)
         self.assertIn(("type", "#话题1", 30), page.keyboard.actions)
-        self.assertEqual(
-            page.locators['#creator-editor-topic-container .item'].actions,
-            [("wait_for", {"state": "visible", "timeout": 2000}), ("click",)],
+        self.assertEqual(page.topic_items.clicks, ["#话题1"])
+
+    def _fill_tags(self, tags, topic_items):
+        app = xhs_main.XiaoHongShuVideo(
+            title="标题内容",
+            file_path="demo.mp4",
+            tags=tags,
+            publish_date=0,
+            account_file="account.json",
+            desc="描述内容",
         )
+        page = RecordingPage(topic_items)
+        asyncio.run(app.fill_tags(page))
+        return page
+
+    def test_fill_tags_clicks_exact_topic_instead_of_first_candidate(self):
+        page = self._fill_tags(
+            ["大学生"],
+            TopicItems(["#大学生勇闯健身房\n1.2亿次浏览", "#大学生\n30亿次浏览", "#大学生日常"]),
+        )
+
+        self.assertEqual(page.topic_items.clicks, ["#大学生\n30亿次浏览"])
+        self.assertNotIn(("press", "Backspace"), page.keyboard.actions)
+
+    def test_fill_tags_polls_until_exact_topic_appears(self):
+        page = self._fill_tags(
+            ["大学生"],
+            TopicItems(
+                [],
+                ["#大学生勇闯健身房"],
+                ["#大学生勇闯健身房", "#大学生"],
+            ),
+        )
+
+        self.assertEqual(page.topic_items.clicks, ["#大学生"])
+        self.assertEqual(page.waits, [200, 200])
+
+    def test_fill_tags_retries_when_candidate_detaches_during_refresh(self):
+        page = self._fill_tags(
+            ["大学生"],
+            TopicItems([None, "#大学生"], ["#大学生勇闯健身房", "#大学生"]),
+        )
+
+        self.assertEqual(page.topic_items.clicks, ["#大学生"])
+        self.assertEqual(page.waits, [200])
+
+    def test_fill_tags_skips_tag_without_exact_topic(self):
+        page = self._fill_tags(
+            ["大学生", "健身"],
+            TopicItems(["#大学生勇闯健身房", "#健身"]),
+        )
+
+        self.assertEqual(page.topic_items.clicks, ["#健身"])
+        backspaces = [action for action in page.keyboard.actions if action == ("press", "Backspace")]
+        self.assertEqual(len(backspaces), len("#大学生"))
 
     def test_video_fill_meta_can_fill_first_tag_without_desc(self):
         app = xhs_main.XiaoHongShuVideo(
