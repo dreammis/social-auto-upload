@@ -437,9 +437,10 @@ class App:
         self.tlab = tlab = ttk.LabelFrame(left, text=" 标签选择 ")
         tlab.columnconfigure(1, weight=1)
         ttk.Label(tlab, text="标签").grid(row=0, column=0, sticky="w", padx=10, pady=1)
-        tag_edit = tk.Text(tlab, font=("Microsoft YaHei UI", 11), width=12, height=2, wrap="word",
+        tag_edit = tk.Text(tlab, font=("Microsoft YaHei UI", 11), width=30, height=3, wrap="word",
                            relief="solid", borderwidth=1)
-        tag_edit.grid(row=0, column=1, sticky="w", pady=1, padx=(0, 10))
+        tag_edit.grid(row=0, column=1, sticky="ew", pady=1, padx=(0, 10))
+        self.tag_edit = tag_edit
         self.tag_edit = tag_edit
         # 勾选区（_rebuild_tag_checks）即直接编辑口，多选（默认 4 列，窗口最大化时 6 列；行距压到最小）
         tag_checks = ttk.Frame(tlab)
