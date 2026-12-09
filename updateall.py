@@ -19,7 +19,7 @@ import traceback
 from datetime import date, datetime, time, timedelta
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SAU = os.path.join(ROOT, ".venv", "Scripts", "sau.exe")
@@ -76,6 +76,27 @@ COLOR_GRAY = "#888888"
 COLOR_BLUE = "#1a6fb5"
 COLOR_GREEN = "#1e8e3e"
 COLOR_RED = "#c5221f"
+
+# 账号名会拼进 cookies/<平台>_<账号>.json，保持文件名安全
+ACCOUNT_RE = re.compile(r"^[\w\-.]+$", re.UNICODE)
+
+
+def discover_accounts():
+    """从 cookies/ 目录里已有的 <平台>_<账号>.json 推断账号名（首次启动用）。"""
+    names = set()
+    cookie_dir = os.path.join(ROOT, "cookies")
+    try:
+        for fn in os.listdir(cookie_dir):
+            if not fn.lower().endswith(".json"):
+                continue
+            for platform, _ in PLATFORMS:
+                prefix = platform + "_"
+                if fn.startswith(prefix):
+                    names.add(fn[len(prefix):-len(".json")])
+                    break
+    except OSError:
+        pass
+    return sorted(n for n in names if n)
 
 
 # ================================================================ 小工具
@@ -337,6 +358,10 @@ class App:
 
         self.var_platform = {k: tk.BooleanVar(value=True) for k, _ in PLATFORMS}
         self.var_account = tk.StringVar(value="main")
+        # 账号列表：每个账号对应一套 cookies/<平台>_<账号>.json（登录/发布互不影响）
+        self.accounts = discover_accounts() or ["main"]
+        if "main" not in self.accounts:
+            self.accounts.insert(0, "main")
         self.var_dir = tk.StringVar()
         self.var_title = tk.StringVar()
         self.var_desc = tk.StringVar()
@@ -478,11 +503,24 @@ class App:
         self.ctrl_wrap = ttk.Frame(self.sched)
         self.ctrl_wrap.pack(side="left", fill="y", padx=(14, 0))
 
-        prow = ttk.Frame(self.ctrl_wrap)
-        prow.pack(fill="x", padx=10, pady=(8, 2))
+        # 账号选择（上）：一个下拉 + 新增/删除；不同账号对应各自的一套登录/发布
+        acct_box = ttk.LabelFrame(self.ctrl_wrap, text=" 账号选择 ")
+        acct_box.pack(fill="x", padx=10, pady=(8, 2))
+        acct_row = ttk.Frame(acct_box)
+        acct_row.pack(fill="x", padx=6, pady=(2, 6))
+        self.cmb_account = ttk.Combobox(acct_row, textvariable=self.var_account,
+                                        values=list(self.accounts), state="readonly", width=12)
+        self.cmb_account.pack(side="left")
+        self.cmb_account.bind("<<ComboboxSelected>>", lambda e: self._on_account_change())
+        ttk.Button(acct_row, text="新增", command=self._add_account, width=5).pack(side="left", padx=(6, 0))
+        ttk.Button(acct_row, text="删除", command=self._del_account, width=5).pack(side="left", padx=(4, 0))
+
+        # 平台账号（下）：四个平台勾选 + 登录（登录/发布都作用于上面选中的账号）
+        prow = ttk.LabelFrame(self.ctrl_wrap, text=" 平台账号 ")
+        prow.pack(fill="x", padx=10, pady=(2, 2))
         for key, label in PLATFORMS:
             r = ttk.Frame(prow)
-            r.pack(fill="x", padx=10, pady=(2, 2))
+            r.pack(fill="x", padx=6, pady=(2, 2))
             ttk.Checkbutton(r, text=label, variable=self.var_platform[key]).pack(side="left")
             ttk.Button(r, text="登录", command=lambda k=key: self._run_login(k), width=10).pack(side="left", padx=(8, 0))
 
@@ -508,7 +546,8 @@ class App:
         abox.pack(side="bottom", fill="x", pady=(6, 6))
 
         # ---------------- 右侧：平台状态
-        stbox = ttk.LabelFrame(right, text=" 发布情况 ")
+        stbox = ttk.LabelFrame(right, text=" 发布情况 · 账号 %s " % self.var_account.get())
+        self.stbox = stbox
         # 先占住底部固定区域，剩下的空间全部给视频列表，避免小屏幕时按钮被挤出窗口
         abox.pack(side="bottom", fill="x", pady=(6, 6))
         sbox.pack(side="bottom", fill="x", pady=(0, 6))
@@ -1148,6 +1187,57 @@ class App:
             parts.append("平台 " + "/".join(names[p] for p in plats))
         self.lbl_preview.config(text="    |    ".join(parts))
 
+    # ------------------------------------------------------------ 账号
+    def _refresh_account_values(self):
+        if getattr(self, "cmb_account", None) is not None:
+            self.cmb_account.config(values=list(self.accounts))
+        if self.var_account.get() not in self.accounts:
+            self.var_account.set(self.accounts[0] if self.accounts else "main")
+
+    def _on_account_change(self):
+        """切账号：下面四个平台的登录/发布就换成这个账号（cookie 文件按账号分开）。"""
+        acct = self.var_account.get().strip() or "main"
+        self.var_account.set(acct)
+        for lb in self.status_labels.values():
+            lb.config(text="待发布", foreground=COLOR_GRAY)
+        if getattr(self, "stbox", None) is not None:
+            self.stbox.config(text=" 发布情况 · 账号 %s " % acct)
+        self.log_line("切换到账号：%s（登录 / 检查登录 / 发布都用这个账号）" % acct, "info")
+        self._save_config()
+
+    def _add_account(self):
+        name = simpledialog.askstring("新增账号", "账号名（用于 sau --account，建议英文/数字）：",
+                                      parent=self.root)
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            return
+        if not ACCOUNT_RE.match(name):
+            messagebox.showwarning("新增账号", "账号名只能包含字母、数字、下划线、短横线、点")
+            return
+        if name not in self.accounts:
+            self.accounts.append(name)
+            self.accounts.sort(key=lambda a: (a != "main", a.lower()))
+            self._refresh_account_values()
+            self.log_line("新增账号：%s（点各平台的「登录」扫码后即可用）" % name, "ok")
+        self.var_account.set(name)
+        self._on_account_change()
+
+    def _del_account(self):
+        name = self.var_account.get().strip() or "main"
+        if len(self.accounts) <= 1:
+            messagebox.showinfo("删除账号", "至少保留一个账号")
+            return
+        if not messagebox.askyesno("删除账号",
+                                   "从列表移除账号「%s」？\n\n只移除账号条目，不删除 cookies/ 下已保存的登录文件。" % name):
+            return
+        self.accounts = [a for a in self.accounts if a != name]
+        self._refresh_account_values()
+        self.var_account.set(self.accounts[0])
+        self._on_account_change()
+        self.log_line("已移除账号：%s" % name, "dim")
+
     def _run_login_check(self, platform: str | None = None):
         """检查登录：跑 `sau <platform> check --account main`，把输出回显到运行日志，并按 valid/invalid 刷新发布情况。"""
         plats: list[str] = []
@@ -1539,6 +1629,7 @@ class App:
         data = {
             "platforms": {k: v.get() for k, v in self.var_platform.items()},
             "account": self.var_account.get(),
+            "accounts": list(self.accounts),
             "dir": self.var_dir.get(),
             "title": self.var_title.get(),
             "desc": self.var_desc.get(),
@@ -1566,8 +1657,22 @@ class App:
         for k, v in saved.items():
             if k in self.var_platform:
                 self.var_platform[k].set(bool(v))
-        if d.get("account"):
+        accts = d.get("accounts")
+        if isinstance(accts, list):
+            self.accounts = [str(a).strip() for a in accts if str(a).strip()]
+        else:
+            # 旧配置没有账号列表：从 cookies/ 里已有的文件推断
+            self.accounts = discover_accounts()
+        if "main" not in self.accounts:
+            self.accounts.insert(0, "main")
+        self.accounts.sort(key=lambda a: (a != "main", a.lower()))
+        if d.get("account") in self.accounts:
             self.var_account.set(d["account"])
+        else:
+            self.var_account.set(self.accounts[0])
+        self._refresh_account_values()
+        if getattr(self, "stbox", None) is not None:
+            self.stbox.config(text=" 发布情况 · 账号 %s " % self.var_account.get())
         if d.get("dir") and os.path.isdir(d["dir"]):
             self.var_dir.set(d["dir"])
             try:
