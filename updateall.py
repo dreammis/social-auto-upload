@@ -342,6 +342,8 @@ class App:
         self.var_desc = tk.StringVar()
         self.var_tags = tk.StringVar()
         self.var_mode = tk.StringVar(value="now")
+        # 今天勾「立即发布」：不排时段，点开始就发
+        self.var_now = tk.BooleanVar(value=False)
         # 定时发布：{日期 "YYYY-MM-DD": {时段名, ...}}；点日历某天 → 右侧勾时段
         self.slot_sel = {}
         self.cal_month = date.today().replace(day=1)
@@ -983,15 +985,34 @@ class App:
     def _build_slots(self, parent):
         box = ttk.LabelFrame(parent, text=" 时段 ")
         box.pack(side="left", fill="both", expand=True, padx=(8, 0))
-        self.slot_head = ttk.Label(box, text="", font=FONT, foreground=COLOR_BLUE)
-        self.slot_head.pack(anchor="w", padx=8, pady=(6, 0))
+        self.slot_box = box
+        head_row = ttk.Frame(box)
+        head_row.pack(fill="x", padx=8, pady=(6, 0))
+        self.slot_head = ttk.Label(head_row, text="", font=FONT, foreground=COLOR_BLUE)
+        self.slot_head.pack(side="left")
+        # 「立即发布」只在选中今天时出现；勾上后下面时段全部变灰
+        self.chk_now = ttk.Checkbutton(head_row, text="立即发布", variable=self.var_now,
+                                       command=self._on_now_toggle)
         self.slot_frame = ttk.Frame(box)
         self.slot_frame.pack(fill="both", expand=True, padx=8, pady=(3, 0))
-        ttk.Label(box, text="灰色 = 该时段已发布/已排，不能再选", font=("Microsoft YaHei UI", 8),
+        ttk.Label(box, text="灰色 = 该时段已发布/已排/已过，不能再选", font=("Microsoft YaHei UI", 8),
                   foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(2, 6))
-        ttk.Label(box, text="点日期就发：今天=立即/明天=定时；灰色=已发/已过", font=("Microsoft YaHei UI", 9),
+        ttk.Label(box, text="点日期就发：今天=立即/明天=定时；时段只能勾一个", font=("Microsoft YaHei UI", 9),
                   foreground=COLOR_GRAY).pack(anchor="w", padx=8, pady=(0, 6))
         self._render_slots()
+
+    def _is_now(self):
+        """是否「今天 + 勾了立即发布」：这种情况不排时段，直接发。"""
+        return self.cal_date == date.today() and bool(self.var_now.get())
+
+    def _on_now_toggle(self):
+        """勾/取消「立即发布」：勾上就清掉今天的时段，下面全部变灰。"""
+        ds = self.cal_date.strftime("%Y-%m-%d")
+        if self.var_now.get():
+            self.slot_sel.pop(ds, None)
+        self._render_slots()
+        self._refresh_preview()
+        self._save_config()
 
     def _render_slots(self):
         frame = getattr(self, "slot_frame", None)
@@ -1004,17 +1025,33 @@ class App:
 
         d = getattr(self, "cal_date", date.today())
         ds = d.strftime("%Y-%m-%d")
+        is_today = d == date.today()
         busy, _ = day_summary(self._history, ds)
         chosen = set(self.slot_sel.get(ds) or ())
         now = datetime.now()
+
+        # 非今天没有「立即发布」，顺手把勾去掉
+        chk = getattr(self, "chk_now", None)
+        if chk is not None:
+            if is_today:
+                if not chk.winfo_manager():
+                    chk.pack(side="left", padx=(12, 0))
+            else:
+                if self.var_now.get():
+                    self.var_now.set(False)
+                chk.pack_forget()
+
+        now_mode = self._is_now()
         self.slot_head.config(
-            text="%02d-%02d%s 可勾选时段" % (d.month, d.day, "（今天）" if d == date.today() else ""))
+            text="%02d-%02d%s 可勾选时段" % (d.month, d.day, "（今天）" if is_today else ""))
 
         for i, (name, hhmm) in enumerate(SLOTS):
             when = slot_dt(d, hhmm)
             used = hhmm in busy
             passed = when <= now
-            if used:
+            if now_mode:
+                text, state, enabled = "%s %s" % (name, hhmm), "disabled", False
+            elif used:
                 text, state, enabled = "%s %s（已发）" % (name, hhmm), "disabled", False
             elif passed:
                 text, state, enabled = "%s %s（已过）" % (name, hhmm), "disabled", False
@@ -1029,17 +1066,23 @@ class App:
             self.slot_widgets[name] = cb
 
     def _on_slot_toggle(self, name, var):
+        """时段只能勾一个：勾上新的就把同一天其它时段取消。"""
         d = getattr(self, "cal_date", date.today())
         ds = d.strftime("%Y-%m-%d")
-        cur = set(self.slot_sel.get(ds) or ())
         if var.get():
-            cur.add(name)
+            if self.var_now.get():
+                self.var_now.set(False)
+            for other, ov in self.slot_vars.items():
+                if other != name and ov.get():
+                    ov.set(False)
+            self.slot_sel[ds] = {name}
         else:
+            cur = set(self.slot_sel.get(ds) or ())
             cur.discard(name)
-        if cur:
-            self.slot_sel[ds] = cur
-        else:
-            self.slot_sel.pop(ds, None)
+            if cur:
+                self.slot_sel[ds] = cur
+            else:
+                self.slot_sel.pop(ds, None)
         self.root.after_idle(self._after_schedule_change)
 
     def _after_schedule_change(self):
@@ -1080,8 +1123,10 @@ class App:
                 sched.pack_forget()
                 self._sched_visible = False
 
-        times = self.selected_times() if sched_on else []
-        if not sched_on:
+        times = [] if (not sched_on or self._is_now()) else self.selected_times()
+        if self._is_now():
+            txt = "立即发布（今天）：不排时段，点开始就发"
+        elif not sched_on:
             txt = "将立即发布"
         elif not times:
             txt = "定时发布：还没选日期和时段（点左边日历的日期，再勾右边时段）"
@@ -1273,7 +1318,7 @@ class App:
         desc = self.var_desc.get().strip()
         tags = self.var_tags.get().strip()
 
-        if self.var_mode.get() == "schedule":
+        if self.var_mode.get() == "schedule" and not self._is_now():
             now = datetime.now()
             table = dict(SLOTS)
             picked = []
@@ -1499,6 +1544,7 @@ class App:
             "desc": self.var_desc.get(),
             "tags": self.var_tags.get(),
             "mode": self.var_mode.get(),
+            "now": self.var_now.get(),
             "schedule": {ds: sorted(names) for ds, names in self.slot_sel.items() if names},
             "cal_month": self.cal_month.strftime("%Y-%m"),
         }
@@ -1533,6 +1579,8 @@ class App:
                 getattr(self, "var_" + key).set(d[key])
         if d.get("mode") in ("now", "schedule"):
             self.var_mode.set(d["mode"])
+        if d.get("now"):
+            self.var_now.set(True)
 
         # 定时选择：{日期: [时段名]}，过期的日期直接丢掉
         today = date.today()
