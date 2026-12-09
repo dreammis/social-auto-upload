@@ -906,7 +906,7 @@ class App:
 
     # ------------------------------------------------------------ 日历 / 时段
     CELL_W = 40
-    CELL_H = 30
+    CELL_H = 42
 
     def _build_calendar(self, parent):
         box = ttk.LabelFrame(parent, text=" 日期 ")
@@ -971,17 +971,19 @@ class App:
                         highlightthickness=1, highlightbackground=border)
         cell.grid(row=r, column=c, padx=1, pady=1)
         cell.grid_propagate(False)
+        cell.pack_propagate(False)
 
         num = tk.Label(cell, text=str(d.day), bg=bg, fg=fg,
                        font=("Microsoft YaHei UI", 9, "bold" if (is_selected or d == today) else "normal"))
-        num.place(relx=0.5, rely=0.42, anchor="center")
+        # 日期在上、条数在下：分两行垂直排，避免压住日期
+        num.pack(side="top", pady=(0, 0))
 
         badge_n = planned or published
         if badge_n:
             badge = tk.Label(cell, text=str(badge_n), fg="#ffffff",
-                             bg="#1a6fb5" if planned else "#1e8e3e",
-                             font=("Microsoft YaHei UI", 7, "bold"), padx=2)
-            badge.place(relx=1.0, rely=1.0, anchor="se", x=-2, y=-2)
+                             bg="#1a6fb5" if planned else "#1e8e3e", bd=0,
+                             font=("Microsoft YaHei UI", 7, "bold"), padx=2, pady=0)
+            badge.pack(side="top", pady=(0, 0))
             badge.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
 
         if not is_past:
