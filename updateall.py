@@ -310,16 +310,20 @@ def history_update(key, status):
 
 
 def day_summary(data, day_str):
-    """某天占用情况：(已发/已排的时段集合 HH:MM, 已发/已排的视频条数)。
+    """某天占用情况：(已发/已排的时段集合 HH:MM, 发布成功的视频条数)。
 
+    时段集合包含 ok / pending（已发/正在发，防止重复排期）；
+    条数只统计 ok（真正发布成功的），仅勾选时段、排队中都不计数。
     失败、取消的记录不算占用，方便重发。
     """
     slots = set()
     videos = set()
     for hhmm, items in (data.get(day_str) or {}).items():
         for it in items:
-            if it.get("status") in ("ok", "pending"):
+            status = it.get("status")
+            if status in ("ok", "pending"):
                 slots.add(hhmm)
+            if status == "ok":
                 videos.add(it.get("name") or it.get("video") or "")
     return slots, len(videos)
 
@@ -953,8 +957,7 @@ class App:
 
     def _make_day_cell(self, grid, r, c, d, today):
         ds = d.strftime("%Y-%m-%d")
-        busy, published = day_summary(self._history, ds)
-        planned = len(self.slot_sel.get(ds) or ())
+        _busy, published = day_summary(self._history, ds)
         is_past = d < today
         is_selected = (d == self.cal_date)
 
@@ -978,10 +981,10 @@ class App:
         # 日期在上、条数在下：分两行垂直排，避免压住日期
         num.pack(side="top", pady=(0, 0))
 
-        badge_n = planned or published
-        if badge_n:
-            badge = tk.Label(cell, text=str(badge_n), fg="#ffffff",
-                             bg="#1a6fb5" if planned else "#1e8e3e", bd=0,
+        # 只统计真正发布成功的条数：仅勾选时段、还没点开始/还没成功的都不显示
+        if published:
+            badge = tk.Label(cell, text=str(published), fg="#ffffff",
+                             bg="#1e8e3e", bd=0,
                              font=("Microsoft YaHei UI", 7, "bold"), padx=2, pady=0)
             badge.pack(side="top", pady=(0, 0))
             badge.bind("<Button-1>", lambda e, dd=d: self._on_cal_click(dd))
@@ -1447,14 +1450,16 @@ class App:
             times = []
 
         jobs = []
+        today_str = date.today().strftime("%Y-%m-%d")
+        now_hhmm = datetime.now().strftime("%H:%M")
         for video, when in assign_times(videos, times):
             for p in plats:
                 jobs.append({
                     "platform": p,
                     "video": video,
                     "schedule": when.strftime("%Y-%m-%d %H:%M") if when else None,
-                    "date": when.strftime("%Y-%m-%d") if when else None,
-                    "slot": booking_keys.get(when, when.strftime("%H:%M")) if when else None,
+                    "date": when.strftime("%Y-%m-%d") if when else today_str,
+                    "slot": booking_keys.get(when, when.strftime("%H:%M")) if when else now_hhmm,
                     "hist": None,
                     "title": title or os.path.splitext(os.path.basename(video))[0],
                     "desc": desc,
@@ -1469,7 +1474,7 @@ class App:
         if not messagebox.askokcancel("确认发布", summary):
             return
 
-        # 定时任务先落库：日历立刻显示数字、对应时段变灰，避免重复排同一时段
+        # 任务先落库（pending）：成功后改成 ok 才计入日历数字；定时任务同时占住该时段防止重复排期
         for j in jobs:
             if j["date"] and j["slot"]:
                 j["hist"] = history_add(j["date"], j["slot"], j["video"], j["platform"], "pending")
@@ -1590,6 +1595,8 @@ class App:
                 self._log_platform_hint(plat)
 
             history_update(job.get("hist"), status)
+            # 每个平台任务结束后刷新一次日历：成功才会计数
+            self.ui_queue.put(("hist",))
 
         self._set_prog(len(jobs) if not self.stop_flag else 0, "完成")
         self.log_line("全部结束：成功 %d，失败 %d" % (ok, fail), "info")
