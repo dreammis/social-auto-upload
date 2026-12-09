@@ -28,6 +28,32 @@ XHS_LOGIN_BOX_SELECTOR = "div[class*='login-box']"
 XHS_LOGIN_SWITCH_SELECTOR = "img.css-wemwzq"
 XIAOHONGSHU_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
+XHS_TOPIC_ITEM_SELECTOR = "#creator-editor-topic-container .item"
+
+
+def _topic_item_name(text: str) -> str:
+    """候选项首行是话题名（可能带 #），其余行是浏览量等附加信息。"""
+    lines = (text or "").strip().splitlines()
+    return lines[0].strip().lstrip("#").strip() if lines else ""
+
+
+async def _wait_for_exact_topic_item(page: Page, tag: str, timeout_ms: int = 4000, poll_ms: int = 200):
+    """轮询话题候选，返回名字与 tag 完全相同的那一项；超时仍没有则返回 None。"""
+    items = page.locator(XHS_TOPIC_ITEM_SELECTOR)
+    waited_ms = 0
+    while True:
+        for index in range(await items.count()):
+            item = items.nth(index)
+            try:
+                text = await item.inner_text(timeout=1000)
+            except Exception:
+                break  # 列表正在刷新，下一轮再读
+            if _topic_item_name(text) == tag:
+                return item
+        if waited_ms >= timeout_ms:
+            return None
+        await page.wait_for_timeout(poll_ms)
+        waited_ms += poll_ms
 
 
 def _build_xhs_creator_url(path: str) -> str:
@@ -449,9 +475,12 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
                     state="visible",
                     timeout=6000
                 )
-                first_item = page.locator('#creator-editor-topic-container .item').first
-                await first_item.wait_for(state="visible", timeout=4000)
-                await first_item.click()
+                # 候选列表边打字边刷新，第一项常是更长的别的话题（如「大学生」→「大学生勇闯健身房」），
+                # 只点名字与标签完全相同的那一项；等不到就按下面的容错跳过该标签。
+                topic_item = await _wait_for_exact_topic_item(page, tag)
+                if topic_item is None:
+                    raise RuntimeError("候选中没有与标签完全相同的话题")
+                await topic_item.click()
             except Exception as exc:
                 xiaohongshu_logger.warning(
                     _msg("🏷️", f"话题『{tag}』未出现候选，跳过该标签继续发布: {exc}")
