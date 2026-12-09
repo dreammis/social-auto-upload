@@ -13,7 +13,6 @@ from patchright.async_api import async_playwright
 
 from conf import BASE_DIR, DEBUG_MODE, LOCAL_CHROME_HEADLESS, LOCAL_CHROME_PATH
 from uploader.base_video import BaseVideoUploader
-from utils.base_social_media import set_init_script
 from utils.login_qrcode import build_login_qrcode_path
 from utils.login_qrcode import decode_qrcode_from_path
 from utils.login_qrcode import print_terminal_qrcode
@@ -23,10 +22,73 @@ from utils.log import douyin_logger
 
 DOUYIN_PUBLISH_STRATEGY_IMMEDIATE = "immediate"
 DOUYIN_PUBLISH_STRATEGY_SCHEDULED = "scheduled"
+# 抖音视频上传等待上限（秒），与 kuaishou 同一套“截止时间 + 重试”机制，避免无限挂起
+DOUYIN_UPLOAD_TIMEOUT_SECONDS = 480
+# 单次任务内允许的「上传失败→重新上传」次数，超过直接报错（避免无限自旋）
+DOUYIN_UPLOAD_MAX_RETRIES = 2
+# 发布流程连续尝试次数，失败后不再无限自旋，直接给出明确错误
+DOUYIN_PUBLISH_ATTEMPTS = 3
 
 
 def _msg(emoji: str, text: str) -> str:
     return f"{emoji} {text}"
+
+
+# 抖音渠道禁止注入 utils/stealth.min.js（见 _douyin_context 的说明）。
+# 仓库里 alipay_uploader 早已因为同样原因跳过它。
+def _douyin_context(browser, **kwargs):
+    """创建抖音专用 context：不注入 stealth.min.js。
+
+    stealth.min.js 会改写 Blob/Worker/URL 等原型，抖音上传页从 ``blob:``
+    创建 Web Worker 时被 CSP 拒绝（控制台报
+    ``Refused to create a worker from 'blob:...'``），分片上传因此永远不开始：
+    视频卡片停在「0% 文件解析中」，约 60 秒后变成「上传失败，重新上传」。
+    实测同一文件不注入 stealth 时 10~20 秒即可传完——这才是本问题的真正原因，
+    与浏览器能否解码视频无关。
+
+    本项目用 patchright 驱动浏览器，它本身已带反检测能力，无需再叠加 stealth。
+    """
+    return browser.new_context(**kwargs)
+
+
+def _find_local_chrome() -> str | None:
+    """查找系统 Chrome / Edge 可执行文件。
+
+    系统浏览器对视频编解码支持更完整（HEVC 等），优先使用它上传视频；
+    找不到时退回 Playwright 自带 Chromium（上传同样可用）。
+    """
+    if LOCAL_CHROME_PATH and os.path.exists(LOCAL_CHROME_PATH):
+        return LOCAL_CHROME_PATH
+    if os.name == "nt":
+        candidates = [
+            os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%PROGRAMFILES%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%PROGRAMFILES(X86)%\Google\Chrome\Application\chrome.exe"),
+            os.path.expandvars(r"%PROGRAMFILES%\Microsoft\Edge\Application\msedge.exe"),
+            os.path.expandvars(r"%PROGRAMFILES(X86)%\Microsoft\Edge\Application\msedge.exe"),
+        ]
+        for path in candidates:
+            if path and os.path.exists(path):
+                return path
+    return None
+
+
+def build_launch_kwargs(headless: bool) -> dict:
+    """构造 Chromium 启动参数：有系统 Chrome 就用它，否则退回自带 Chromium。"""
+    kwargs: dict = {
+        "headless": headless,
+        "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled"],
+    }
+    executable = _find_local_chrome()
+    if executable:
+        kwargs["executable_path"] = executable
+    else:
+        kwargs["channel"] = "chromium"
+        douyin_logger.warning(
+            _msg("⚠️", "未找到系统 Chrome/Edge，退回 Playwright 自带 Chromium；"
+                       "如视频编码较新（HEVC 等）可能出现解析缓慢")
+        )
+    return kwargs
 
 
 async def _read_verify_code(code_file: str) -> str:
@@ -41,10 +103,6 @@ async def _read_verify_code(code_file: str) -> str:
         return (await asyncio.to_thread(input, "请输入抖音短信验证码（直接回车可稍后重试）: ")).strip()
     except (EOFError, OSError):
         return ""
-
-
-def _msg(emoji: str, text: str) -> str:
-    return f"{emoji} {text}"
 
 
 async def _native_click(page, locator) -> bool:
@@ -114,13 +172,12 @@ async def cookie_auth(account_file):
         return False
 
     use_headless = os.environ.get("DOUYIN_COOKIE_AUTH_HEADLESS", "true").lower() in ("1", "true", "yes")
-    launch_kwargs = {"headless": use_headless, "channel": "chromium", "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled"]}
+    launch_kwargs = build_launch_kwargs(use_headless)
     for _attempt in range(3):
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(**launch_kwargs)
             try:
-                context = await browser.new_context(storage_state=account_file)
-                context = await set_init_script(context)
+                context = await _douyin_context(browser, storage_state=account_file)
                 page = await context.new_page()
                 await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
                 await page.wait_for_timeout(2500)  # 等页面稳定，避免瞬时跳转误判
@@ -276,10 +333,9 @@ async def douyin_cookie_gen(
             context = browser.contexts[0] if browser.contexts else await browser.new_context()
             should_close_context = False
         else:
-            browser = await playwright.chromium.launch(headless=headless, channel="chromium")
-            context = await browser.new_context()
+            browser = await playwright.chromium.launch(**build_launch_kwargs(headless))
+            context = await _douyin_context(browser)
             should_close_context = True
-        context = await set_init_script(context)
         qrcode_path = None
         result = _build_login_result(False, "failed", "抖音登录失败", account_file)
         try:
@@ -790,7 +846,24 @@ class DouYinVideo(DouYinBaseUploader):
 
     async def handle_upload_error(self, page):
         douyin_logger.warning(_msg("😵", "视频上传摔了一跤，小人马上重新上传"))
-        await page.locator('div.progress-div [class^="upload-btn-input"]').set_input_files(self.file_path)
+        # 新版发布页的卡片/按钮 class 改过（long-card → upload-card），多准备几个选择器兜底
+        selectors = [
+            'div.progress-div [class^="upload-btn-input"]',
+            '[class*="upload-card"] [class^="upload-btn-input"]',
+            "input.upload-btn-input",
+            "input[type=file]",
+        ]
+        last_exc = None
+        for selector in selectors:
+            try:
+                target = page.locator(selector).first
+                if await target.count():
+                    await target.set_input_files(self.file_path)
+                    return
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise last_exc
 
     async def handle_auto_video_cover(self, page):
         if await page.get_by_text("请设置封面后再发布").first.is_visible():
@@ -968,17 +1041,191 @@ class DouYinVideo(DouYinBaseUploader):
             douyin_logger.warning(_msg("⚠️", "封面弹窗未能关闭，可能挡住自主声明/发布"))
 
 
+    async def preflight_video_decode(self, page: Page) -> None:
+        """上传前用当前浏览器试解码视频（视频能否解析的快速体检）。
+
+        抖音上传前会在浏览器里解析视频（取时长、抽帧）。这里提前解码一次：
+        - 通过：日志里带上分辨率/时长，便于排查；
+        - 失败：说明当前浏览器确实解不了这个文件，直接给出可操作提示，
+          而不是让用户干等 60 秒后再看到「上传失败」。
+        """
+        try:
+            await page.evaluate(
+                """() => {
+                    if (document.getElementById('__sau_decode_probe')) return;
+                    const i = document.createElement('input');
+                    i.type = 'file';
+                    i.id = '__sau_decode_probe';
+                    i.style.display = 'none';
+                    document.body.appendChild(i);
+                }"""
+            )
+            await page.locator("#__sau_decode_probe").set_input_files(self.file_path)
+            result = await page.evaluate(
+                """async () => {
+                    const inp = document.getElementById('__sau_decode_probe');
+                    const f = inp && inp.files && inp.files[0];
+                    if (!f) return {status: 'nofile'};
+                    const url = URL.createObjectURL(f);
+                    const v = document.createElement('video');
+                    v.preload = 'metadata';
+                    v.muted = true;
+                    v.src = url;
+                    document.body.appendChild(v);
+                    const status = await new Promise((resolve) => {
+                        let done = false;
+                        const finish = (s) => { if (!done) { done = true; resolve(s); } };
+                        const timer = setTimeout(() => finish('timeout'), 20000);
+                        v.onloadedmetadata = () => { clearTimeout(timer); finish('ok'); };
+                        v.onerror = () => {
+                            clearTimeout(timer);
+                            finish('error:' + ((v.error && v.error.message) || 'unknown'));
+                        };
+                    });
+                    const info = {
+                        status,
+                        duration: v.duration,
+                        width: v.videoWidth,
+                        height: v.videoHeight,
+                    };
+                    URL.revokeObjectURL(url);
+                    v.remove();
+                    inp.remove();
+                    return info;
+                }"""
+            )
+        except Exception as exc:
+            douyin_logger.warning(_msg("⚠️", f"视频解码预检未完成（忽略并继续）: {exc}"))
+            return
+
+        status = (result or {}).get("status", "")
+        if status.startswith("error"):
+            raise RuntimeError(
+                f"当前浏览器无法解码这个视频（{status}），抖音页面会一直卡在「0% 文件解析中」。"
+                "请安装系统 Chrome/Edge，或在 conf.py 设置 LOCAL_CHROME_PATH，"
+                "或把视频转成 H.264 后再发布。"
+            )
+        if status == "timeout":
+            douyin_logger.warning(_msg("⚠️", "视频解码预检超时，继续按原流程上传"))
+        else:
+            douyin_logger.info(
+                _msg("🎞️", f"视频解码预检通过：{result.get('width')}x{result.get('height')}，"
+                            f"{result.get('duration'):.1f}s")
+            )
+
+    async def wait_for_video_upload(self, page: Page) -> None:
+        """等视频真正上传完成（有界 + 有限重试）。
+
+        「上传失败，重新上传」这类卡片同时包含“上传失败”和“重新上传”两个词，
+        所以必须先判失败，再判成功，否则失败会被当成完成。
+        """
+        loop = asyncio.get_running_loop()
+        upload_deadline = loop.time() + DOUYIN_UPLOAD_TIMEOUT_SECONDS
+        retry_count = 0
+
+        # 新版发布页的视频卡片 class 已从 long-card* 改成 upload-card*，
+        # 只看「重新上传」文案会在上传成功后一直等不到而误判超时。
+        # 这里再加一个与 DOM 无关的信号：TOS 分片上传的 phase=fin / CommitUploadInner 响应。
+        upload_done = {"ok": False}
+
+        def _on_upload_response(resp):
+            try:
+                url = resp.url
+                if ("uploadmode=part" in url and "phase=fin" in url) or "CommitUploadInner" in url:
+                    upload_done["ok"] = True
+            except Exception:
+                pass
+
+        page.on("response", _on_upload_response)
+
+        wait_start = loop.time()
+        card_missing_hits = 0
+        stall_since = None
+        while loop.time() < upload_deadline:
+            try:
+                state = await page.evaluate(
+                    """() => {
+                        const text = document.body ? (document.body.innerText || '') : '';
+                        const card = document.querySelector('[class*="upload-card"], div.progress-div');
+                        return {
+                            fail: text.indexOf('上传失败') !== -1,
+                            reupload: text.indexOf('重新上传') !== -1,
+                            card: card ? (card.innerText || '').replace(/\\s+/g, ' ').slice(0, 200) : null,
+                        };
+                    }"""
+                )
+            except Exception:
+                state = {"fail": False, "reupload": False, "card": None}
+
+            if state["fail"]:
+                retry_count += 1
+                detail = (state["card"] or "").strip() or "页面未给出原因"
+                douyin_logger.error(_msg("😵", f"检测到上传失败（第 {retry_count} 次）: {detail}"))
+                if retry_count >= DOUYIN_UPLOAD_MAX_RETRIES:
+                    raise RuntimeError(
+                        f"抖音视频上传连续失败 {DOUYIN_UPLOAD_MAX_RETRIES} 次: {detail}。"
+                        "若视频卡片一直停在「0% 文件解析中」，多为页面 JS 被注入脚本干扰，"
+                        "或当前浏览器解不了该视频编码；请把 logs/douyin.log 发给维护者。"
+                    )
+                try:
+                    await self.handle_upload_error(page)
+                except Exception as exc:
+                    douyin_logger.warning(_msg("⚠️", f"重新上传动作失败: {exc}"))
+                await asyncio.sleep(2)
+                continue
+
+            if upload_done["ok"] or state["reupload"]:
+                douyin_logger.success(_msg("🥳", "视频已经传完啦"))
+                return
+
+            # 兜底：上传卡片消失（且已过页面初始渲染期）连续 3 次，视为上传完成
+            if state["card"] is None and (loop.time() - wait_start) > 12:
+                card_missing_hits += 1
+                if card_missing_hits >= 3:
+                    douyin_logger.success(_msg("🥳", "视频上传卡片已消失，判定视频已传完"))
+                    return
+            else:
+                card_missing_hits = 0
+
+            # 兜底：长时间停在「0% 文件解析中」——服务端解析卡住时，重新触发一次上传
+            card_text = state["card"] or ""
+            if "文件解析中" in card_text or card_text.startswith("0%") or " 0% " in (" " + card_text + " "):
+                if stall_since is None:
+                    stall_since = loop.time()
+                elif (loop.time() - stall_since) > 90 and retry_count < DOUYIN_UPLOAD_MAX_RETRIES:
+                    retry_count += 1
+                    stall_since = loop.time()
+                    douyin_logger.warning(
+                        _msg("🔁", f"上传 90 秒仍停在 0%，重新触发上传（第 {retry_count} 次）")
+                    )
+                    try:
+                        await self.handle_upload_error(page)
+                    except Exception:
+                        try:
+                            await page.locator("input[type=file]").first.set_input_files(self.file_path)
+                        except Exception as exc:
+                            douyin_logger.warning(_msg("⚠️", f"重新选择文件失败: {exc}"))
+            else:
+                stall_since = None
+
+            douyin_logger.info(_msg("🏃", "小人正在努力上传视频"))
+            await asyncio.sleep(2)
+        else:
+            raise TimeoutError(
+                f"等待抖音视频上传完成超时（>{DOUYIN_UPLOAD_TIMEOUT_SECONDS}秒），已停止发布"
+            )
+
     async def upload(self, playwright: Playwright) -> None:
         douyin_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
         await self.validate_upload_args()
         douyin_logger.info(_msg("🥳", "上传前检查通过"))
 
-        browser = await playwright.chromium.launch(headless=self.headless, channel="chromium", args=["--no-sandbox", "--disable-blink-features=AutomationControlled"])
-        context = await browser.new_context(
+        browser = await playwright.chromium.launch(**build_launch_kwargs(self.headless))
+        context = await _douyin_context(
+            browser,
             storage_state=f"{self.account_file}",
             permissions=["geolocation"],
         )
-        context = await set_init_script(context)
 
         page = await context.new_page()
         await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
@@ -988,6 +1235,9 @@ class DouYinVideo(DouYinBaseUploader):
 
         # ── 进入页面后可能弹身份验证（短信验证码）或被踢到登录页 ──
         await page.wait_for_timeout(2000)
+
+        # 上传前先确认当前浏览器能解码这个视频（解不了就尽早给提示）
+        await self.preflight_video_decode(page)
 
         # 确认已经在上传页（非登录页），再找上传 input
         # 用更精确的选择器避免匹配到登录表单的 input
@@ -1001,6 +1251,8 @@ class DouYinVideo(DouYinBaseUploader):
         await upload_input.wait_for(state="attached", timeout=60000)
         await upload_input.set_input_files(self.file_path)
 
+        loop = asyncio.get_running_loop()
+        upload_deadline = loop.time() + DOUYIN_UPLOAD_TIMEOUT_SECONDS
         while True:
             try:
                 await page.wait_for_url(
@@ -1018,6 +1270,10 @@ class DouYinVideo(DouYinBaseUploader):
                     douyin_logger.info(_msg("🥳", "已经进入 version_2 发布页面"))
                     break
                 except Exception:
+                    if loop.time() >= upload_deadline:
+                        raise TimeoutError(
+                            f"等待抖音视频发布页进入超时（>{DOUYIN_UPLOAD_TIMEOUT_SECONDS}秒），已停止发布"
+                        )
                     douyin_logger.debug(_msg("🧍", "还没进到视频发布页面，小人继续等一会"))
                     await asyncio.sleep(0.5)
 
@@ -1026,20 +1282,7 @@ class DouYinVideo(DouYinBaseUploader):
         await self.fill_title_and_description(page, self.title, self.desc, self.tags)
         douyin_logger.info(_msg("🏷️", f"小人一共贴了 {len(self.tags)} 个话题"))
 
-        while True:
-            try:
-                number = await page.locator('[class^="long-card"] div:has-text("重新上传")').count()
-                if number > 0:
-                    douyin_logger.success(_msg("🥳", "视频已经传完啦"))
-                    break
-                douyin_logger.info(_msg("🏃", "小人正在努力上传视频"))
-                await asyncio.sleep(2)
-                if await page.locator('div.progress-div > div:has-text("上传失败")').count():
-                    douyin_logger.error(_msg("😵", "检测到上传失败，小人准备重试"))
-                    await self.handle_upload_error(page)
-            except Exception:
-                douyin_logger.debug(_msg("🧍", "小人还在等视频上传完成"))
-                await asyncio.sleep(2)
+        await self.wait_for_video_upload(page)
 
         if self.productLink and self.productTitle:
             douyin_logger.info(_msg("🛒", "小人正在设置商品链接"))
@@ -1068,7 +1311,8 @@ class DouYinVideo(DouYinBaseUploader):
             await self.set_schedule_time_douyin(page, self.publish_date)
 
         sms_prompt_logged = False
-        while True:
+        last_publish_error = None
+        for attempt in range(1, DOUYIN_PUBLISH_ATTEMPTS + 1):
             try:
                 # 移除会拦截发布按钮点击的新手引导/话题下拉浮层
                 await page.evaluate(
@@ -1102,12 +1346,18 @@ class DouYinVideo(DouYinBaseUploader):
                 )
                 douyin_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
                 break
-            except Exception:
+            except Exception as exc:
+                last_publish_error = exc
+                douyin_logger.info(_msg("🏃", f"小人正在冲刺发布视频（{attempt}/{DOUYIN_PUBLISH_ATTEMPTS}）: {exc}"))
                 await self.handle_auto_video_cover(page)
                 douyin_logger.info(_msg("🏃", "小人正在冲刺发布视频"))
                 if self.debug:
                     await page.screenshot(full_page=True)
                 await asyncio.sleep(0.5)
+        else:
+            raise RuntimeError(
+                f"抖音发布连续失败 {DOUYIN_PUBLISH_ATTEMPTS} 次，已停止重试: {last_publish_error}"
+            )
 
         await context.storage_state(path=self.account_file)
         douyin_logger.success(_msg("🥳", "cookie 更新完毕"))
@@ -1212,7 +1462,8 @@ class DouYinNote(DouYinBaseUploader):
         if self.publish_strategy == DOUYIN_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_douyin(page, self.publish_date)
 
-        while True:
+        last_publish_error = None
+        for attempt in range(1, DOUYIN_PUBLISH_ATTEMPTS + 1):
             try:
                 publish_button = page.get_by_role("button", name="发布", exact=True)
                 if await publish_button.count():
@@ -1223,21 +1474,26 @@ class DouYinNote(DouYinBaseUploader):
                 )
                 douyin_logger.success(_msg("🥳", "图文发布成功，小人开心收工"))
                 break
-            except Exception:
-                douyin_logger.info(_msg("🏃", "小人正在冲刺发布图文"))
+            except Exception as exc:
+                last_publish_error = exc
+                douyin_logger.info(_msg("🏃", f"小人正在冲刺发布图文（{attempt}/{DOUYIN_PUBLISH_ATTEMPTS}）: {exc}"))
                 await asyncio.sleep(0.5)
+        else:
+            raise RuntimeError(
+                f"抖音图文发布连续失败 {DOUYIN_PUBLISH_ATTEMPTS} 次，已停止重试: {last_publish_error}"
+            )
 
     async def upload(self, playwright: Playwright) -> None:
         douyin_logger.info(_msg("🧍", "小人先检查 cookie、图片和发布时间"))
         await self.validate_upload_args()
         douyin_logger.info(_msg("🥳", "图文上传前检查通过"))
 
-        browser = await playwright.chromium.launch(headless=self.headless, channel="chromium", args=["--no-sandbox", "--disable-blink-features=AutomationControlled"])
-        context = await browser.new_context(
+        browser = await playwright.chromium.launch(**build_launch_kwargs(self.headless))
+        context = await _douyin_context(
+            browser,
             storage_state=f"{self.account_file}",
             permissions=["geolocation"],
         )
-        context = await set_init_script(context)
 
         upload_success = False
         try:
