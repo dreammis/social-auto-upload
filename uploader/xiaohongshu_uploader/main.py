@@ -341,7 +341,13 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
             self.publish_date = 0
 
     async def set_schedule_time_xiaohongshu(self, page: Page, publish_date: datetime):
-        xiaohongshu_logger.info(_msg("🕒", f"小人准备设置定时发布时间: {publish_date.strftime(self.date_format)}"))
+        # 中文不能放进 strftime 格式串：Windows 上 Python 3.12 及更早版本会按 C 运行库的
+        # locale 编码格式串，非中文代码页（如 cp1252）下抛 UnicodeEncodeError。
+        schedule_text = (
+            f"{publish_date.year}年{publish_date.month:02d}月{publish_date.day:02d}日 "
+            f"{publish_date:%H:%M}"
+        )
+        xiaohongshu_logger.info(_msg("🕒", f"小人准备设置定时发布时间: {schedule_text}"))
         await page.locator('.custom-switch-card').filter(has_text="定时发布").locator('.d-switch').click()
         await asyncio.sleep(1)
         publish_date_hour = publish_date.strftime("%Y-%m-%d %H:%M")
