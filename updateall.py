@@ -611,7 +611,7 @@ class App:
         box = getattr(self, "tag_edit", None)
         if box is None:
             return
-        txt = "、".join(self._selected_tags())
+        txt = ",".join(self._selected_tags())
         try:
             box.configure(state="normal")
             box.delete("1.0", "end")
