@@ -31,9 +31,9 @@ VIDEO_EXT = (".mp4", ".mov", ".m4v", ".avi", ".mkv", ".flv", ".wmv", ".ts")
 
 PLATFORMS = [
     ("douyin", "抖音"),
+    ("tencent", "视频号"),
     ("kuaishou", "快手"),
     ("xiaohongshu", "小红书"),
-    ("tencent", "视频号"),
 ]
 
 # 时段 -> 具体时间（HH:MM；24:00 表示该日次日 00:00）
