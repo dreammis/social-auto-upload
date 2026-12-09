@@ -1103,7 +1103,7 @@ class App:
         self.lbl_preview.config(text="    |    ".join(parts))
 
     def _run_login_check(self, platform: str | None = None):
-        """执行 `sau <platform> check` 检查各平台登录态（默认检查已勾选的平台）。"""
+        """检查登录：跑 `sau <platform> check --account main`，把输出回显到运行日志，并按 valid/invalid 刷新发布情况。"""
         plats: list[str] = []
         if platform:
             plats = [platform] if platform in self.var_platform else []
@@ -1112,24 +1112,68 @@ class App:
         if not plats:
             messagebox.showinfo("检查登录", "先勾选要检查的平台")
             return
+        account = self.var_account.get().strip() or "main"
 
         def _go():
             env = dict(os.environ)
             env["PYTHONIOENCODING"] = "utf-8"
             env["PYTHONUTF8"] = "1"
             for p in plats:
+                self.ui_queue.put(("log", "=== %s ===" % p, "info"))
                 try:
-                    code = subprocess.call(
-                        [SAU, p, "check", "--account", self.var_account.get().strip() or "main"],
+                    res = subprocess.run(
+                        [SAU, p, "check", "--account", account],
                         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         text=True, encoding="utf-8", errors="replace", env=env,
                         creationflags=0x08000000 if os.name == "nt" else 0, timeout=300,
                     )
-                    self.ui_queue.put(("log", "检查 %s 登录完成（退出码 %s）" % (p, code), "dim"))
+                except subprocess.TimeoutExpired:
+                    self._set_status(p, "检查超时", COLOR_RED)
+                    self.log_line("检查 %s 超时（300 秒）" % p, "err")
+                    continue
                 except Exception as exc:
-                    self.ui_queue.put(("log", "检查 %s 登录异常：%s" % (p, exc), "err"))
+                    self._set_status(p, "检查异常", COLOR_RED)
+                    self.log_line("检查 %s 异常：%s" % (p, exc), "err")
+                    continue
+
+                out = strip_ansi(res.stdout or "").strip()
+                for ln in [x for x in out.splitlines() if x.strip()]:
+                    self.ui_queue.put(("log", ln, None))
+                verdict = self._check_verdict(out)
+                if verdict == "valid":
+                    self._set_status(p, "登录有效", COLOR_GREEN)
+                    self.log_line("valid", "ok")
+                elif verdict == "invalid":
+                    self._set_status(p, "登录失效，需重新登录", COLOR_RED)
+                    self.log_line("invalid", "err")
+                else:
+                    self._set_status(p, "状态未知（退出码 %s）" % res.returncode, COLOR_GRAY)
+                    self.log_line("未识别到 valid/invalid（退出码 %s）" % res.returncode, "dim")
 
         threading.Thread(target=_go, daemon=True).start()
+
+    @staticmethod
+    def _check_verdict(out: str) -> str:
+        """把 check 命令的输出判定为 valid / invalid / 空。
+
+        优先看最后一行（脚本最后会打印 valid 或 invalid）；
+        否则按关键字：`cookie 有效` → valid，`cookie 已失效` → invalid。
+        """
+        if not out:
+            return ""
+        lines = [ln.strip().lower() for ln in out.splitlines() if ln.strip()]
+        if lines:
+            last = lines[-1]
+            if last == "invalid" or last.endswith(": invalid") or last.endswith(" invalid"):
+                return "invalid"
+            if last == "valid" or last.endswith(": valid") or last.endswith(" valid"):
+                return "valid"
+        low = out.lower()
+        if "invalid" in low or "已失效" in out or "失效" in out:
+            return "invalid"
+        if "valid" in low or "有效" in out:
+            return "valid"
+        return ""
 
     def _run_login(self, platform: str):
         """执行 `sau <platform> login --account <xxx> --headed`，点按钮后在后台跑扫码登录。"""
