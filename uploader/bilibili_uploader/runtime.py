@@ -7,7 +7,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import requests
 
@@ -120,11 +120,46 @@ def _pick_executable(extract_root: Path) -> Path:
     return candidates[0]
 
 
+def _safe_asset_name(asset_name: str) -> str:
+    """Return the release asset name if it is a plain file name.
+
+    The name comes from the GitHub API and is joined onto a temporary directory,
+    so a value with a separator or ``..`` must not reach the file system.
+    """
+    if (
+        not asset_name
+        or asset_name in {".", ".."}
+        or PurePosixPath(asset_name).name != asset_name
+        or PureWindowsPath(asset_name).name != asset_name
+    ):
+        raise RuntimeError(f"Refusing biliup release asset with an unsafe name: {asset_name!r}")
+    return asset_name
+
+
+def _extract_tar_archive(archive_path: Path, extract_root: Path) -> None:
+    """Extract a .tar.xz release without letting members escape ``extract_root``."""
+    with tarfile.open(archive_path, "r:xz") as tar_file:
+        if hasattr(tarfile, "data_filter"):
+            # Python 3.10.12+, 3.11.4+ and 3.12: rejects absolute paths, ``..``,
+            # links that point outside the destination and special files.
+            tar_file.extractall(extract_root, filter="data")
+            return
+
+        root = extract_root.resolve()
+        for member in tar_file.getmembers():
+            target = (root / member.name).resolve()
+            if target != root and root not in target.parents:
+                raise RuntimeError(f"Refusing biliup archive member outside the extract directory: {member.name!r}")
+            if not (member.isfile() or member.isdir()):
+                raise RuntimeError(f"Refusing biliup archive member that is not a regular file: {member.name!r}")
+        tar_file.extractall(extract_root)
+
+
 def download_biliup_asset(release: dict, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="biliup-download-") as temp_dir:
         temp_root = Path(temp_dir)
-        archive_path = temp_root / release["asset_name"]
+        archive_path = temp_root / _safe_asset_name(release["asset_name"])
         with requests.get(release["asset_url"], stream=True, timeout=120) as response:
             response.raise_for_status()
             with archive_path.open("wb") as file_obj:
@@ -138,8 +173,7 @@ def download_biliup_asset(release: dict, destination: Path) -> Path:
             with zipfile.ZipFile(archive_path) as zip_file:
                 zip_file.extractall(extract_root)
         else:
-            with tarfile.open(archive_path, "r:xz") as tar_file:
-                tar_file.extractall(extract_root)
+            _extract_tar_archive(archive_path, extract_root)
 
         extracted_binary = _pick_executable(extract_root)
         temp_binary = destination.with_suffix(f"{destination.suffix}.tmp")
