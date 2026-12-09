@@ -1138,14 +1138,14 @@ class App:
 
                 out = strip_ansi(res.stdout or "").strip()
                 for ln in [x for x in out.splitlines() if x.strip()]:
-                    self.ui_queue.put(("log", ln, None))
+                    low = ln.strip().lower()
+                    tag = "ok" if low == "valid" else ("err" if low == "invalid" else None)
+                    self.ui_queue.put(("log", ln, tag))
                 verdict = self._check_verdict(out)
                 if verdict == "valid":
                     self._set_status(p, "登录有效", COLOR_GREEN)
-                    self.log_line("valid", "ok")
                 elif verdict == "invalid":
                     self._set_status(p, "登录失效，需重新登录", COLOR_RED)
-                    self.log_line("invalid", "err")
                 else:
                     self._set_status(p, "状态未知（退出码 %s）" % res.returncode, COLOR_GRAY)
                     self.log_line("未识别到 valid/invalid（退出码 %s）" % res.returncode, "dim")
@@ -1176,13 +1176,11 @@ class App:
         return ""
 
     def _run_login(self, platform: str):
-        """执行 `sau <platform> login --account <xxx> --headed`，点按钮后在后台跑扫码登录。"""
+        """执行 `sau <platform> login --account <xxx> --headed`：扫码登录必须打开浏览器，与「显示浏览器」勾选无关。"""
         if not os.path.exists(SAU):
             messagebox.showerror("环境缺失", "没有找到 %s" % SAU)
             return
-        cmd = [SAU, platform, "login", "--account", self.var_account.get().strip() or "main"]
-        if self.var_headed.get():
-            cmd.append("--headed")
+        cmd = [SAU, platform, "login", "--account", self.var_account.get().strip() or "main", "--headed"]
         self.log_line("$ " + " ".join(cmd), "dim")
 
         def _go():
