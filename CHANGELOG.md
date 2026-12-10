@@ -12,6 +12,7 @@
 - 提供微信公众号 Skill 与 PowerShell/Bash/Python CLI 示例，README、CLI 文档与 Skill 分发清单同步更新。
 - 新增 9 个纯逻辑单元测试（URL/token、登录识别、参数校验、CLI 注册）。真实平台发表验收待账号管理员扫码完成。
 - conf 新增可选项 `BROWSER_LAUNCH_ARGS`（默认空），用于系统代理不可用等场景向 Chromium 传递额外启动参数；公众号模块已接入。
+- 修复登录后读取不到账号昵称导致 `sau wechat login` 失败：兼容新版后台的 `.acount_box-nickname` 等昵称元素，读取前等待页面渲染；仍读取不到时输出页面路径、标题和候选元素（不含 token）便于排查。新增 3 个昵称读取单元测试，已用真实账号扫码登录与 `sau wechat check` 验证。
 
 ### 结构与 CLI
 

@@ -1,4 +1,5 @@
 """微信公众号 uploader 的纯逻辑与 CLI 注册验证（不依赖真实浏览器）。"""
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,9 @@ from pathlib import Path
 from sau_cli import build_parser
 from uploader.wechat_uploader.article import WechatArticle, build_article_url
 from uploader.wechat_uploader.constants import WECHAT_ARTICLE_PATH
-from uploader.wechat_uploader.session import wechat_is_login_url, wechat_token_from_url
+from uploader.wechat_uploader.session import (
+    read_wechat_identity, wechat_is_login_url, wechat_token_from_url,
+)
 
 
 class WechatUrlTests(unittest.TestCase):
@@ -31,6 +34,64 @@ class WechatUrlTests(unittest.TestCase):
         self.assertTrue(wechat_is_login_url("https://mp.weixin.qq.com/cgi-bin/loginpage"))
         self.assertFalse(wechat_is_login_url(
             "https://mp.weixin.qq.com/cgi-bin/home?token=123456789"))
+
+
+class _FakeLocator:
+    """Minimal stand-in for a patchright Locator over a selector -> text map."""
+
+    def __init__(self, texts):
+        self._texts = texts
+
+    @property
+    def first(self):
+        return self
+
+    async def count(self):
+        return len(self._texts)
+
+    async def inner_text(self, timeout=None):
+        return self._texts[0]
+
+    async def wait_for(self, state=None, timeout=None):
+        if not self._texts:
+            raise TimeoutError("not attached")
+
+
+class _FakePage:
+    def __init__(self, elements, title="公众号"):
+        self._elements = elements
+        self._title = title
+        self.url = "https://mp.weixin.qq.com/cgi-bin/home?t=home/index&token=123456789"
+
+    def locator(self, selector):
+        selectors = [item.strip() for item in selector.split(",")]
+        return _FakeLocator([self._elements[item] for item in selectors if item in self._elements])
+
+    async def wait_for_load_state(self, state=None, timeout=None):
+        return None
+
+    async def title(self):
+        return self._title
+
+    async def evaluate(self, script):
+        return []
+
+
+class WechatIdentityTests(unittest.TestCase):
+    def test_reads_nickname_from_new_account_box_layout(self):
+        # Current backend renders the nickname as span.acount_box-nickname (sic).
+        page = _FakePage({".acount_box-nickname": "示例公众号"})
+        identity = asyncio.run(read_wechat_identity(page))
+        self.assertEqual(identity, {"nickname": "示例公众号"})
+
+    def test_reads_nickname_from_legacy_layout(self):
+        page = _FakePage({".weui-desktop-account__nickname": "旧版公众号"})
+        identity = asyncio.run(read_wechat_identity(page))
+        self.assertEqual(identity, {"nickname": "旧版公众号"})
+
+    def test_raises_when_no_nickname_found(self):
+        with self.assertRaises(RuntimeError):
+            asyncio.run(read_wechat_identity(_FakePage({})))
 
 
 class WechatArticleValidationTests(unittest.TestCase):

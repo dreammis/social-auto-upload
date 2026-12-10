@@ -41,6 +41,10 @@ NICKNAME_SELECTORS = (
     ".account_nickname",
     "#account_nickname",
     ".weui-desktop-dropdown__button .weui-desktop-account__nickname",
+    # Newer backend layout (the "acount" misspelling is WeChat's own class name).
+    ".acount_box-nickname",
+    ".account_box-nickname",
+    ".account_box-panel-head__nickname",
 )
 
 
@@ -59,6 +63,13 @@ def wechat_token_from_url(url: str) -> str | None:
 
 async def read_wechat_identity(page: Page) -> dict:
     """读取后台当前账号昵称，作为本地会话绑定信息。"""
+    # Wait for the home page to render a nickname element before reading;
+    # right after the login redirect the header may not be in the DOM yet.
+    try:
+        await page.wait_for_load_state("load", timeout=15000)
+        await page.locator(", ".join(NICKNAME_SELECTORS)).first.wait_for(state="attached", timeout=15000)
+    except Exception:
+        pass
     for selector in NICKNAME_SELECTORS:
         locator = page.locator(selector)
         if await locator.count() < 1:
@@ -74,6 +85,19 @@ async def read_wechat_identity(page: Page) -> dict:
     match = re.search(r"后台\s*[-－—]\s*(.+)$", title)
     if match and match.group(1).strip():
         return {"nickname": match.group(1).strip()}
+    # Diagnostics: report page path, title and nickname-like class names so the
+    # selector list can be fixed. The query string (session token) is omitted.
+    try:
+        candidates = await page.evaluate(
+            """() => Array.from(document.querySelectorAll('[class*="nickname"], [class*="account"]'))
+                .slice(0, 15)
+                .map(el => `${el.tagName.toLowerCase()}.${String(el.className).trim().split(/\\s+/).join('.')}: ${(el.innerText || '').trim().slice(0, 30)}`)"""
+        )
+    except Exception as exc:
+        candidates = [f"<evaluate failed: {exc}>"]
+    print(f"[wechat-debug] path={urlsplit(page.url).path} title={title!r}", flush=True)
+    for item in candidates:
+        print(f"[wechat-debug] {item}", flush=True)
     raise RuntimeError("微信公众号后台没有可读取的账号昵称，无法绑定当前会话")
 
 
