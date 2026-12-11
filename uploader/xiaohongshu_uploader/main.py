@@ -561,11 +561,68 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         xiaohongshu_logger.warning(_msg("😵", "视频上传摔了一跤，小人马上重新上传"))
         await page.locator('div.progress-div [class^="upload-btn-input"]').set_input_files(self.file_path)
 
+    async def _set_thumbnail_edit_cover(self, page: Page, thumbnail_path: str) -> bool:
+        """新版发布页（2026-12）：悬停封面缩略图出现「编辑封面」→「设置封面」弹窗底部「上传」→「完成」。
+        页面上没有该入口时返回 False，交给旧流程。"""
+        entry = page.locator(".cover-edit-entry").first
+        if not await entry.count():
+            return False
+        # 首次进入会弹「封面PK」引导气泡，挡住封面缩略图
+        tip = page.get_by_text("我知道了", exact=True).first
+        if await tip.count() and await tip.is_visible():
+            await tip.click()
+            await page.wait_for_timeout(500)
+        thumb = page.locator("div.cover div.default").first
+        await thumb.scroll_into_view_if_needed(timeout=5000)
+        await thumb.hover()
+        await entry.wait_for(state="visible", timeout=5000)
+        await entry.click()
+
+        upload_tile = page.get_by_text("上传", exact=True).first
+        await upload_tile.wait_for(state="visible", timeout=10000)
+        async with page.expect_file_chooser(timeout=15000) as chooser_info:
+            await upload_tile.click()
+        chooser = await chooser_info.value
+        await chooser.set_files(thumbnail_path)
+        await page.wait_for_timeout(5000)  # 等图片上传和预览渲染
+
+        # 弹窗里的「完成」用 locator.click 会一直等待超时，改在页面里直接点击
+        clicked = await page.evaluate(
+            """() => {
+                const bs = [...document.querySelectorAll('button')].filter(b => b.innerText.trim() === '完成');
+                if (!bs.length) return false;
+                bs[bs.length - 1].click();
+                return true;
+            }"""
+        )
+        if not clicked:
+            raise RuntimeError("「设置封面」弹窗里没找到「完成」按钮")
+        dialog_marker = page.get_by_text("获取封面建议").first
+        for _ in range(20):
+            if not (await dialog_marker.count() and await dialog_marker.is_visible()):
+                return True
+            await page.wait_for_timeout(500)
+        raise RuntimeError("点「完成」后「设置封面」弹窗没关")
+
     async def set_thumbnail(self, page: Page, thumbnail_path: str):
         if not thumbnail_path:
             return
 
         xiaohongshu_logger.info(_msg("🖼️", "小人准备设置封面"))
+
+        # 2026-12 发布页改版：旧入口 div.upload-cover / div.cover-plugin-preview 已不存在，
+        # 先走新的「编辑封面」流程，页面上没有该入口时再走旧流程。
+        try:
+            if await self._set_thumbnail_edit_cover(page, thumbnail_path):
+                xiaohongshu_logger.success(_msg("🥳", "封面已经设置完成"))
+                return
+        except Exception as exc:
+            xiaohongshu_logger.debug(_msg("🖼️", f"「编辑封面」流程失败，改走旧流程：{exc}"))
+            try:
+                await page.keyboard.press("Escape")
+                await page.wait_for_timeout(500)
+            except Exception:
+                pass
 
         # 封面设置为增强步骤：失败时记 warning 跳过、继续发布（用视频首帧兜底）。
         try:

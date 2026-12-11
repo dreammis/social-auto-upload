@@ -978,7 +978,10 @@ class DouYinVideo(DouYinBaseUploader):
             storage_state=f"{self.account_file}",
             permissions=["geolocation"],
         )
-        context = await set_init_script(context)
+        # stealth.min.js 会让新版视频发布页的文件解析一直停在 0%「文件解析中」，
+        # 去掉后上传正常完成；需要时可用 SAU_DOUYIN_STEALTH=1 重新开启。
+        if os.environ.get("SAU_DOUYIN_STEALTH") == "1":
+            context = await set_init_script(context)
 
         page = await context.new_page()
         await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
@@ -1029,12 +1032,16 @@ class DouYinVideo(DouYinBaseUploader):
         while True:
             try:
                 number = await page.locator('[class^="long-card"] div:has-text("重新上传")').count()
-                if number > 0:
+                # 新版发布页：上传完成后预览区下方出现独立的「重新上传」按钮，不再有 long-card
+                reupload_btn = page.get_by_text("重新上传", exact=True).first
+                if number > 0 or (await reupload_btn.count() and await reupload_btn.is_visible()):
                     douyin_logger.success(_msg("🥳", "视频已经传完啦"))
                     break
                 douyin_logger.info(_msg("🏃", "小人正在努力上传视频"))
                 await asyncio.sleep(2)
-                if await page.locator('div.progress-div > div:has-text("上传失败")').count():
+                # 只认可见的「上传失败」，避免隐藏节点误判后每分钟重传一次
+                failed = page.locator('div.progress-div > div:has-text("上传失败")').first
+                if await failed.count() and await failed.is_visible():
                     douyin_logger.error(_msg("😵", "检测到上传失败，小人准备重试"))
                     await self.handle_upload_error(page)
             except Exception:
