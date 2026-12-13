@@ -424,31 +424,60 @@ class KSBaseUploader(BaseVideoUploader):
         await page.locator('input[placeholder="选择日期时间"]').click()
         await asyncio.sleep(1)
 
-        # 3. 用 React 兼容的方式直接设置 input 的 value
-        #    (ant-design DatePicker 是 controlled component, 必须用 native setter + bubbling event)
-        js_code = """
-        (newValue) => {
-            const input = document.querySelector('input[placeholder="选择日期时间"]');
-            if (!input) return false;
-            const nativeSetter = Object.getOwnPropertyDescriptor(
-                window.HTMLInputElement.prototype, 'value'
-            ).set;
-            nativeSetter.call(input, newValue);
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-            return true;
-        }
-        """
-        ok = await page.evaluate(js_code, publish_date_str)
-        if not ok:
-            kuaishou_logger.error("❌ 找不到时间选择器输入框")
-            return
-
+        # 3. 打字输入新时间（React 受控组件：原生 setter 设值会被 React 回滚——
+        #    生产实测：日志报已设次日 19:30，后台实际落成上传当晚；另一次三条视频因沿用原生 setter 全部提前约 1 小时播出。必须用键盘事件走
+        #    onChange，输完读回核对，读回不符就抛错中止，绝不发布。）
+        date_input = page.locator('input[placeholder="选择日期时间"]')
+        await date_input.click()
         await asyncio.sleep(1)
-        # 4. 按 Enter 确认
+        await page.keyboard.press("Control+a")
+        await page.keyboard.type(publish_date_str, delay=40)
+        await asyncio.sleep(1)
         await page.keyboard.press("Enter")
         await asyncio.sleep(2)
-        kuaishou_logger.info(f"✅ 定时发布时间已设置为 {publish_date_str}")
+        # 4. 读回核对（此前缺这一步，漂移静默发生）。
+        #    生产实测曾因沿用原生 setter 而提前播出：输入框看着是 19:30，后台实际按发布时间+约 60 分钟
+        #    播出。所以读回必须在面板关闭后做（面板开着读到的是未提交的
+        #    键入文本），还要核对“定时发布”仍被选中；两次不符就抛错中止，
+        #    绝不走到发布那一步。
+        async def _read_back() -> str:
+            await page.keyboard.press("Escape")  # 关掉 picker 面板再读
+            await asyncio.sleep(0.5)
+            return await page.evaluate(
+                "() => { const i = document.querySelector('input[placeholder=\"选择日期时间\"]');"
+                " return i ? i.value : ''; }"
+            )
+
+        async def _radio_checked() -> bool:
+            return await page.evaluate(
+                "() => { const labels = [...document.querySelectorAll('label.ant-radio-wrapper')];"
+                " const l = labels.find(x => x.textContent.includes('定时发布'));"
+                " return !!l && !!l.querySelector('.ant-radio-checked'); }"
+            )
+
+        actual = await _read_back()
+        radio_ok = await _radio_checked()
+        if actual[:16] != publish_date_str[:16] or not radio_ok:
+            kuaishou_logger.error(
+                f"❌ 定时时间未落盘：目标 {publish_date_str}，读回 {actual}，"
+                f"定时发布选中={radio_ok}，再试一次打字输入"
+            )
+            await date_input.click()
+            await asyncio.sleep(1)
+            await page.keyboard.press("Control+a")
+            await page.keyboard.press("Delete")
+            await page.keyboard.type(publish_date_str, delay=40)
+            await asyncio.sleep(1)
+            await page.keyboard.press("Enter")
+            await asyncio.sleep(2)
+            actual = await _read_back()
+            radio_ok = await _radio_checked()
+        if actual[:16] != publish_date_str[:16] or not radio_ok:
+            raise RuntimeError(
+                f"❌ 定时时间两次都未落盘：目标 {publish_date_str}，读回 {actual}，"
+                f"定时发布选中={radio_ok}；已中止上传，未发布"
+            )
+        kuaishou_logger.info(f"✅ 定时发布时间已设置并读回核对：{actual}")
 
     async def close_guide_overlay(self, page: Page) -> bool:
         """关闭快手创作者平台的 Joyride 引导遮罩。
