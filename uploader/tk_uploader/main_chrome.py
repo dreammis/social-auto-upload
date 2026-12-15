@@ -62,11 +62,23 @@ async def get_tiktok_cookie(account_file):
         # Setup context however you like.
         context = await browser.new_context()  # Pass any options
         context = await set_init_script(context)
-        # Pause the page, and start recording manually.
+        # Poll until the login flow completes (the page navigates away from
+        # /login or /signup), then save cookies automatically.
+        #
+        # The previous implementation called page.pause(), which opens the
+        # Playwright Inspector and requires a human to click "Resume".
+        # On headless servers (SSH / CI / xvfb) there is no Inspector UI,
+        # so the login flow hung forever and the cookie file was never
+        # written. Polling keeps the flow fully unattended: the user scans
+        # the QR code in the browser window, the page navigates away from
+        # /login, and cookies are saved right after.
         page = await context.new_page()
         await page.goto("https://www.tiktok.com/login?lang=en")
-        await page.pause()
-        # 点击调试器的继续，保存cookie
+        for _ in range(72):  # up to 12 minutes at 10s per check
+            await page.wait_for_timeout(10000)
+            url_now = (page.url or "").lower()
+            if "login" not in url_now and "signup" not in url_now:
+                break
         await context.storage_state(path=account_file)
 
 
