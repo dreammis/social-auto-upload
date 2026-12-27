@@ -12,3 +12,11 @@ YT_PROXY = None
 # Optional extra Chromium launch args, e.g. ["--no-proxy-server"] when the host
 # has a system proxy that patchright inherits but cannot reach. Default empty.
 BROWSER_LAUNCH_ARGS = []
+
+# Upload-Post (https://upload-post.com) — optional, API-based publishing for the
+# international platforms (TikTok / Instagram / YouTube / X / LinkedIn / ...).
+# No cookie file and no browser: connect the accounts once in the dashboard, then
+# set the API key and the profile name here. Leave empty to keep using the
+# browser uploaders.
+UPLOAD_POST_API_KEY = ""
+UPLOAD_POST_USER = ""
