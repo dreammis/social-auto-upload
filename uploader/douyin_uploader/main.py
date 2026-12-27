@@ -109,7 +109,7 @@ def _build_login_result(success: bool, status: str, message: str, account_file: 
     }
 
 
-async def cookie_auth(account_file):
+async def cookie_auth(account_file, *, on_ready=None):
     if not os.path.exists(account_file):
         return False
 
@@ -125,10 +125,14 @@ async def cookie_auth(account_file):
                 await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
                 await page.wait_for_timeout(2500)  # 等页面稳定，避免瞬时跳转误判
                 has_login = await page.get_by_text("手机号登录").count() or await page.get_by_text("扫码登录").count()
-                if "content/upload" in page.url and not has_login:
-                    return True
+                ready = "content/upload" in page.url and not has_login
             except Exception:
                 pass
+            else:
+                if ready:
+                    if on_ready is not None:
+                        await on_ready(page)
+                    return True
             finally:
                 await browser.close()
     return False

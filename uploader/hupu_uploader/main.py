@@ -239,7 +239,7 @@ async def _grab_qq_qrcode(page: Page, context: BrowserContext, account_file: str
     return None
 
 
-async def cookie_auth(account_file):
+async def cookie_auth(account_file, *, on_ready=None):
     """验证虎扑 cookie 是否有效。访问发布页，检测是否能正常加载。"""
     account_file = _resolve_account_file(account_file)
     async with async_playwright() as playwright:
@@ -259,19 +259,22 @@ async def cookie_auth(account_file):
             upload_btn = page.get_by_role("button", name="上传视频")
             if await upload_btn.count():
                 hupu_logger.success(_msg("🥳", "cookie 有效"))
-                return True
+            else:
+                # 兜底：检查 cookie 中是否有 u 字段
+                cookies = await context.cookies()
+                if any(c.get("name") == "u" and c.get("value") for c in cookies):
+                    hupu_logger.success(_msg("🥳", "cookie 有效（u cookie 存在）"))
+                    return True
 
-            # 兜底：检查 cookie 中是否有 u 字段
-            cookies = await context.cookies()
-            if any(c.get("name") == "u" and c.get("value") for c in cookies):
-                hupu_logger.success(_msg("🥳", "cookie 有效（u cookie 存在）"))
-                return True
-
-            hupu_logger.info(_msg("🥹", "cookie 已失效（未检测到登录态）"))
-            return False
+                hupu_logger.info(_msg("🥹", "cookie 已失效（未检测到登录态）"))
+                return False
         except Exception as exc:
             hupu_logger.warning(_msg("😵", f"cookie 校验出错，按失效处理: {exc}"))
             return False
+        else:
+            if on_ready is not None:
+                await on_ready(page)
+            return True
         finally:
             await browser.close()
 

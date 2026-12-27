@@ -219,7 +219,7 @@ async def weibo_cookie_gen(account_file, qrcode_callback=None, poll_interval: in
     return result
 
 
-async def cookie_auth(account_file):
+async def cookie_auth(account_file, *, on_ready=None):
     """验证微博 cookie 是否有效。访问首页，检测是否出现登录提示。"""
     account_file = _resolve_account_file(account_file)
     async with async_playwright() as playwright:
@@ -242,10 +242,13 @@ async def cookie_auth(account_file):
                 return False
 
             weibo_logger.success(_msg("🥳", "cookie 有效"))
-            return True
         except Exception as exc:
             weibo_logger.warning(_msg("😵", f"cookie 校验出错，按失效处理: {exc}"))
             return False
+        else:
+            if on_ready is not None:
+                await on_ready(page)
+            return True
         finally:
             await browser.close()
 
