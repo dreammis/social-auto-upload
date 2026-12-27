@@ -174,7 +174,7 @@ async def _is_xhs_login_completed(page: Page) -> bool:
         return True
 
 
-async def cookie_auth(account_file):
+async def cookie_auth(account_file, *, on_ready=None):
     if not os.path.exists(account_file):
         return False
 
@@ -208,10 +208,13 @@ async def cookie_auth(account_file):
                     return False
 
             xiaohongshu_logger.success(_msg("🥳", "cookie 有效"))
-            return True
         except Exception as exc:
             xiaohongshu_logger.warning(_msg("😵", f"cookie 校验时出错，按失效处理: {exc}"))
             return False
+        else:
+            if on_ready is not None:
+                await on_ready(page)
+            return True
         finally:
             await browser.close()
 

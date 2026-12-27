@@ -221,12 +221,12 @@ async def _is_ks_login_page_gone(page: Page) -> bool:
         return True
 
 
-async def cookie_auth(account_file):
+async def cookie_auth(account_file, *, on_ready=None, visible_editor=False):
     async with async_playwright() as playwright:
         if LOCAL_CHROME_PATH:
-            browser = await playwright.chromium.launch(headless=True, executable_path=LOCAL_CHROME_PATH)
+            browser = await playwright.chromium.launch(headless=not visible_editor, executable_path=LOCAL_CHROME_PATH)
         else:
-            browser = await playwright.chromium.launch(headless=True, channel="chromium")
+            browser = await playwright.chromium.launch(headless=not visible_editor, channel="chromium")
         try:
             context = await browser.new_context(storage_state=account_file)
             context = await set_init_script(context)
@@ -250,7 +250,6 @@ async def cookie_auth(account_file):
                 upload_btn = page.locator("button[class^='_upload-btn']")
                 await upload_btn.wait_for(state="visible", timeout=10000)
                 kuaishou_logger.success(_msg("🥳", "cookie 有效"))
-                return True
             except Exception:
                 # 兜底：旧版检测（"机构服务"元素出现在未登录介绍页）
                 if await _is_ks_cookie_invalid(page):
@@ -262,6 +261,10 @@ async def cookie_auth(account_file):
         except Exception as exc:
             kuaishou_logger.warning(_msg("😵", f"cookie 校验时出错，按失效处理: {exc}"))
             return False
+        else:
+            if on_ready is not None:
+                await on_ready(page)
+            return True
         finally:
             await browser.close()
 

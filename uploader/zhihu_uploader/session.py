@@ -68,7 +68,7 @@ async def login_zhihu_account(account_file: str | Path, timeout: int = 600) -> d
             await browser.close()
 
 
-async def check_zhihu_account(account_file: str | Path, headless: bool = True) -> bool:
+async def check_zhihu_account(account_file: str | Path, headless: bool = True, *, on_ready=None) -> bool:
     """仅明确回到登录路径时返回失效；网络错误或身份不一致直接报告。"""
     account_file = Path(account_file)
     if not account_file.is_file():
@@ -90,6 +90,8 @@ async def check_zhihu_account(account_file: str | Path, headless: bool = True) -
             actual = await read_zhihu_identity(page)
             if actual != expected:
                 raise RuntimeError("知乎当前页头与本地账号绑定不一致")
+            if on_ready is not None:
+                await on_ready(page)
             return True
         finally:
             await browser.close()
