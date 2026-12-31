@@ -125,7 +125,8 @@ async def cookie_auth(account_file):
                 await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
                 await page.wait_for_timeout(2500)  # 等页面稳定，避免瞬时跳转误判
                 has_login = await page.get_by_text("手机号登录").count() or await page.get_by_text("扫码登录").count()
-                if "content/upload" in page.url and not has_login:
+                has_error = await page.get_by_text("页面暂时无法打开").count()
+                if "content/upload" in page.url and not has_login and not has_error:
                     return True
             except Exception:
                 pass
